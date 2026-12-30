@@ -43,6 +43,12 @@ export function useWeather() {
   return usePoll(`/api/weather?${params}`, { interval: settings.general.weatherInterval * 1000 });
 }
 
+// The server refreshes this every 10 minutes; asking more often only means a
+// new result shows up sooner.
+export function useFlood() {
+  return usePoll("/api/flood", { interval: 60000 });
+}
+
 export function useNow(interval = 1000) {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {

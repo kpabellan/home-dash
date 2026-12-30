@@ -17,6 +17,7 @@ import {
   ServerCog,
   StickyNote,
   SquareArrowOutUpRight,
+  Waves,
 } from "lucide-react";
 import { CalendarWidget, ClockWidget } from "./time";
 import { WeatherWidget } from "./weather";
@@ -24,6 +25,7 @@ import { CpuWidget, MemoryWidget, NetworkWidget, StorageWidget, SystemWidget } f
 import { GROUPS, LinkWidget, ServicesWidget, ServiceWidget, StatusWidget } from "./services";
 import { NotesWidget, SearchWidget } from "./tools";
 import { SoundsWidget } from "./sounds";
+import { FloodWidget } from "./flood";
 import { ProxmoxClusterWidget, ProxmoxGuestsWidget, ProxmoxNodeWidget, ProxmoxStorageWidget } from "./proxmox";
 import { SEARCH_ENGINES } from "@/lib/store";
 
@@ -53,6 +55,17 @@ export const WIDGETS = {
     size: { w: 5, h: 2 },
     min: { w: 2, h: 1 },
     max: { w: 12, h: 5 },
+  },
+  flood: {
+    name: "Flood watch",
+    description: "Whether a road that floods in heavy rain is likely to be under water, and when.",
+    icon: Waves,
+    category: "Essentials",
+    component: FloodWidget,
+    size: { w: 4, h: 4 },
+    // Any smaller and the safety note wouldn't fit.
+    min: { w: 3, h: 2 },
+    max: { w: 12, h: 6 },
   },
   search: {
     name: "Search",

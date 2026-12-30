@@ -18,18 +18,34 @@ export function useElementSize() {
   return [ref, size];
 }
 
+const clockTime = (at) => at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
+
 /**
  * Thin line chart for tiles. One y-scale shared by every series (same unit),
  * 2px lines, ~10% area wash for a single series, ringed end dots, and a
  * crosshair + tooltip on hover.
+ *
+ * Optional: `line` draws a labelled level across the chart, a series can be
+ * `dashed` or skip its end `dot`, and `nullLabel={null}` leaves series with no
+ * value out of the tooltip.
  */
-export function LineChart({ series, times = [], max, min = 0, format = (v) => v, nullLabel = "—", className = "" }) {
+export function LineChart({
+  series,
+  times = [],
+  max,
+  min = 0,
+  format = (v) => v,
+  formatTime = clockTime,
+  nullLabel = "—",
+  line,
+  className = "",
+}) {
   const [ref, { width, height }] = useElementSize();
   const [hover, setHover] = useState(null);
 
   const n = Math.max(0, ...series.map((s) => s.values.length));
   const all = series.flatMap((s) => s.values).filter((v) => v != null);
-  const top = max ?? Math.max(1, ...all) * 1.15;
+  const top = max ?? Math.max(1, line?.value ?? 0, ...all) * 1.15;
   const padTop = 6;
   const padBottom = 3;
   const plotH = Math.max(1, height - padTop - padBottom);
@@ -77,6 +93,14 @@ export function LineChart({ series, times = [], max, min = 0, format = (v) => v,
           onPointerLeave={() => setHover(null)}
         >
           <line x1={0} x2={width} y1={height - 0.5} y2={height - 0.5} stroke="var(--hairline)" />
+          {line && (
+            <g>
+              <line x1={0} x2={width} y1={y(line.value)} y2={y(line.value)} stroke={line.color} strokeWidth={1.5} />
+              <text x={0} y={y(line.value) + (y(line.value) < 16 ? 13 : -5)} fontSize={11} fill="var(--text-2)">
+                {line.label}
+              </text>
+            </g>
+          )}
           {n >= 2 &&
             series.map((s) => {
               const runs = runsOf(s.values);
@@ -97,12 +121,13 @@ export function LineChart({ series, times = [], max, min = 0, format = (v) => v,
                         fill="none"
                         stroke={s.color}
                         strokeWidth={2}
+                        strokeDasharray={s.dashed ? "2 5" : undefined}
                         strokeLinejoin="round"
                         strokeLinecap="round"
                       />
                     ),
                   )}
-                  {hover == null && last >= 0 && (
+                  {hover == null && last >= 0 && s.dot !== false && (
                     <circle
                       cx={x(last)}
                       cy={y(s.values[last])}
@@ -140,7 +165,7 @@ export function LineChart({ series, times = [], max, min = 0, format = (v) => v,
           className="pointer-events-none absolute top-0 z-10 rounded-lg panel px-2.5 py-1.5 text-xs shadow-lg whitespace-nowrap"
           style={tipLeft ? { right: width - hx + 8 } : { left: hx + 8 }}
         >
-          {series.map((s) => (
+          {(nullLabel == null ? series.filter((s) => s.values[hover] != null) : series).map((s) => (
             <div key={s.key} className="flex items-center gap-2">
               <span className="inline-block h-0.5 w-3 rounded-full" style={{ background: s.color }} />
               <span className="font-semibold text-fg">
@@ -149,11 +174,7 @@ export function LineChart({ series, times = [], max, min = 0, format = (v) => v,
               {series.length > 1 && <span className="text-fg-3">{s.label}</span>}
             </div>
           ))}
-          {times[hover] && (
-            <div className="text-fg-3 mt-0.5 tabular-nums">
-              {new Date(times[hover]).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })}
-            </div>
-          )}
+          {times[hover] && <div className="text-fg-3 mt-0.5 tabular-nums">{formatTime(new Date(times[hover]))}</div>}
         </div>
       )}
     </div>

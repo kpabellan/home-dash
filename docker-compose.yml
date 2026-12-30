@@ -8,4 +8,5 @@ services:
       - .env
     volumes:
       - ./sounds:/app/data/sounds
+      - ./data/flood:/app/data/flood
     restart: unless-stopped

@@ -33,6 +33,8 @@ COPY --from=builder /app/next.config.mjs ./next.config.mjs
 COPY --from=builder /app/src/data ./src/data
 # Audio for the Sounds widget; mount a volume here to keep it across rebuilds
 RUN mkdir -p data/sounds
+# Flood watch settings and reports; mount a volume here too
+RUN mkdir -p data/flood
 
 EXPOSE 3000
 
