@@ -1,31 +1,37 @@
 import path from "path";
 import { randomUUID } from "crypto";
 import {
-  DEFAULT_LEVELS,
+  DEFAULT_FLOOD,
+  HISTORY_HOURS,
   HOUR,
   REASONS,
   STATUS_LABELS,
-  WATCH_SHARE,
   estimate,
-  nearestHour,
+  outlook,
   parseLocation,
   trackStatus,
   updateForecastLog,
 } from "./flood";
-import { SourceError, fetchAlerts, fetchForecast, fetchGauge, findPlace } from "./floodSources";
+import { SourceError, fetchAlerts, fetchForecast, fetchGauge, fetchHollow, findPlace } from "./floodSources";
 import { readJsonFile, writeJsonFile } from "./jsonFile";
 import { ntfyStatus, sendNtfy } from "./ntfy";
 
 // Watches one spot from the server, whether or not a dashboard is open. Every
 // device reads the same result, so the sources are asked once per refresh.
 //
-// Settings, reports and the latest readings live in data/flood. The browser is
-// never sent the location: Home Dash has no login, so anyone who can open the
-// dashboard can read whatever its API returns.
+// Settings, reports, the shape of the land and recent rain live in data/flood.
+// The browser is never sent the location: Home Dash has no login, so anyone who
+// can open the dashboard can read whatever its API returns.
 
 const REFRESH_MS = 10 * 60 * 1000;
 const RETRY_MS = 3 * 60 * 1000;
 const PLACE_MAX_AGE_MS = 24 * HOUR;
+// The whole record is fetched again daily, to pick up late corrections, or
+// hourly for as long as it's incomplete.
+const HISTORY_MAX_AGE_MS = 24 * HOUR;
+const HISTORY_RETRY_MS = HOUR;
+const RECENT_HOURS = 40;
+const LAND_RETRY_MS = HOUR;
 const ALERTS_MAX_AGE_MS = HOUR;
 const CLOCK_TOLERANCE_MS = 5 * 60 * 1000;
 const WATER_REPORT_MS = 24 * HOUR;
@@ -34,10 +40,11 @@ const MAX_PAST_FLOODS = 50;
 
 const DEFAULT_SETTINGS = {
   location: null,
-  movedAt: 0, // when the location was last changed
+  // Changes with the location, so reports about another road aren't counted.
+  place: undefined,
   name: "",
   station: "",
-  levels: DEFAULT_LEVELS,
+  flood: DEFAULT_FLOOD,
   pastFloods: [],
 };
 
@@ -51,7 +58,7 @@ class FloodInputError extends Error {
   name = "FloodInputError";
 }
 
-const inches = (v, min, max) => {
+const number = (v, min, max) => {
   const n = typeof v === "string" && !v.trim() ? NaN : Number(v);
   return n >= min && n <= max ? Math.round(n * 100) / 100 : null;
 };
@@ -61,11 +68,11 @@ function validLocation(l) {
   return Number.isFinite(l?.lat) && Number.isFinite(l?.lon) && Math.abs(l.lat) <= 90 && Math.abs(l.lon) <= 180;
 }
 
-// Checks settings from the form and from disk alike. A bad level must never
-// get through: comparing rain with NaN is always false, which reads as "safe".
+// Checks settings from the form and from disk alike. A bad number must never
+// get through: comparing water with NaN is always false, which reads as "safe".
 function checkSettings(input, saved = DEFAULT_SETTINGS) {
   const out = { ...saved };
-  if (Number.isFinite(input.movedAt)) out.movedAt = input.movedAt;
+  if (typeof input.place === "string") out.place = input.place;
   if (input.location !== undefined) {
     out.location = typeof input.location === "string" ? parseLocation(input.location) : input.location;
     if (input.location !== null && !validLocation(out.location)) {
@@ -79,18 +86,20 @@ function checkSettings(input, saved = DEFAULT_SETTINGS) {
       throw new FloodInputError("The gauge is a 3 or 4 letter airport code, or blank for the nearest one.");
     }
   }
-  if (input.levels !== undefined) {
-    const rain12 = inches(input.levels?.rain12, 0.1, 20);
-    const rain3 = inches(input.levels?.rain3, 0.1, 20);
-    if (rain12 == null || rain3 == null) throw new FloodInputError("Flood levels must be between 0.1 and 20 inches.");
-    if (rain3 > rain12) throw new FloodInputError("The 3-hour level can't be higher than the 12-hour level.");
-    out.levels = { rain12, rain3 };
+  if (input.flood !== undefined) {
+    // Either one can be sent alone.
+    const wanted = input.flood?.constructor === Object ? { ...saved.flood, ...input.flood } : null;
+    const rain = number(wanted?.rain, 0.1, 20);
+    const clearDays = number(wanted?.clearDays, 0.25, 7);
+    if (rain == null) throw new FloodInputError("The rain that floods the road must be between 0.1 and 20 inches.");
+    if (clearDays == null) throw new FloodInputError("The time to clear must be between 0.25 and 7 days.");
+    out.flood = { rain, clearDays };
   }
   if (input.pastFloods !== undefined) {
     if (!Array.isArray(input.pastFloods)) throw new FloodInputError("Past floods must be a list.");
     out.pastFloods = input.pastFloods.slice(0, MAX_PAST_FLOODS).map((f) => {
       const label = text(f?.label, 40);
-      const rain12 = inches(f?.rain12, 0, 40);
+      const rain12 = number(f?.rain12, 0, 40);
       if (!label || rain12 == null) throw new FloodInputError("Each past flood needs a date and its rain in inches.");
       return { id: text(f.id, 40) || randomUUID(), label, rain12 };
     });
@@ -98,6 +107,7 @@ function checkSettings(input, saved = DEFAULT_SETTINGS) {
   return out;
 }
 
+const placeKey = (s) => (s.location ? `${s.location.lat},${s.location.lon}` : null);
 const sourceKey = (s) => (s.location ? `${s.location.lat},${s.location.lon}|${s.station}` : null);
 const emptyState = (key) => ({
   key,
@@ -113,7 +123,13 @@ const emptyState = (key) => ({
 function createFloodMonitor() {
   let settings = DEFAULT_SETTINGS;
   let reports = [];
+  let reportsBroken = false;
   let state = emptyState(null);
+  // { key, hollow }, where a null hollow means the road isn't in a low spot.
+  let land = null;
+  let landError = null;
+  let landTriedAt = 0;
+  let surveying = null;
   let settingsBroken = false;
   let errors = {};
   let clockWrong = false;
@@ -134,6 +150,14 @@ function createFloodMonitor() {
   };
   const save = (name, value) => writeJsonFile(fileFor(name), value);
 
+  const loadReports = async () => {
+    reportsBroken = true;
+    const saved = await readJsonFile(fileFor("reports"));
+    if (saved && !Array.isArray(saved)) throw new Error("Unexpected reports");
+    reports = saved ?? [];
+    reportsBroken = false;
+  };
+
   const load = () =>
     (loaded ??= (async () => {
       try {
@@ -144,16 +168,49 @@ function createFloodMonitor() {
         console.error("Flood watch: the saved settings couldn't be read.");
       }
       try {
-        const saved = await readJsonFile(fileFor("reports"));
-        if (Array.isArray(saved)) reports = saved;
+        await loadReports();
       } catch {
         console.error("Flood watch: the saved reports couldn't be read.");
       }
-      // Only a cache, so a damaged one is simply fetched again.
+      // The rest are only caches, so a damaged one is simply fetched again.
+      land = await readJsonFile(fileFor("landscape")).catch(() => null);
       const saved = await readJsonFile(fileFor("state")).catch(() => null);
       const key = sourceKey(settings);
       state = saved?.key === key ? { ...emptyState(key), ...saved } : emptyState(key);
     })());
+
+  const reportsHere = () => reports.filter((r) => r.place === settings.place);
+
+  const surveyed = () => land?.key === placeKey(settings);
+  const hollow = () => (surveyed() ? land.hollow : null);
+
+  // The land doesn't change, so this is needed once per location. Until it's
+  // done, or if it can't be, the estimate uses a typical low spot.
+  const survey = () => {
+    if (surveyed() || Math.abs(Date.now() - landTriedAt) < LAND_RETRY_MS) return;
+    surveying ??= (async () => {
+      const key = placeKey(settings);
+      landTriedAt = Date.now();
+      try {
+        const found = { key, hollow: await fetchHollow(settings.location) };
+        if (key !== placeKey(settings)) return;
+        land = found;
+        landError = null;
+        await inTurn(() => save("landscape", found));
+      } catch (e) {
+        if (key !== placeKey(settings)) return;
+        landError = e instanceof SourceError ? e.message : "Elevation: something went wrong";
+        console.warn(`Flood watch: ${landError}`);
+      } finally {
+        surveying = null;
+        // The location was changed meanwhile, so start on the new one.
+        if (settings.location && key !== placeKey(settings)) {
+          landTriedAt = 0;
+          survey();
+        }
+      }
+    })();
+  };
 
   // Readings saved before a restart are only as fresh as this machine's clock
   // says. Some boards have no clock battery and wake up in the past, so nothing
@@ -163,13 +220,17 @@ function createFloodMonitor() {
       rows: state.gauge?.rows,
       forecast: state.forecast,
       forecastLog: state.forecastLog,
-      levels: settings.levels,
+      flood: settings.flood,
+      hollow: hollow(),
+      seen: reportsHere(),
       now,
       checkedAt: state.checkedAt,
       clockWrong: clockWrong || !clockChecked,
     });
     if (!attempted || !state.checkedAt) result.reason = "checking";
     else if (!clockChecked) result.reason = "unreachable";
+    // One of them may say there's water on the road.
+    if (reportsBroken && result.status === "unlikely") return { ...result, status: "unknown", reason: "reports" };
     return result;
   };
 
@@ -197,15 +258,28 @@ function createFloodMonitor() {
       next.place &&
         attempt("gauge", async () => {
           const { id } = next.place.gauge;
-          const { rows, serverTime } = await fetchGauge(id, now);
+          const known = next.gauge?.id === id ? next.gauge : null;
+          const age = now - (known?.wholeAt ?? 0);
+          const due = age > HISTORY_MAX_AGE_MS || age < 0;
+          const whole =
+            due &&
+            (await fetchGauge(id, now, HISTORY_HOURS + 2).catch((e) => {
+              // Too much to ask for? Then the last day or two will do for now.
+              if (e.status === 429) throw e;
+              return null;
+            }));
+          const { rows, serverTime } = whole || (await fetchGauge(id, now, RECENT_HOURS));
           compareClock(serverTime);
+          const goesBack = whole && rows[0]?.t < now - (HISTORY_HOURS - 12) * HOUR;
+          const wholeAt = goesBack ? now : now - HISTORY_MAX_AGE_MS + HISTORY_RETRY_MS;
           // Keep readings the archive has dropped since; newer versions win.
-          const kept = next.gauge?.id === id ? next.gauge.rows : [];
+          const kept = known?.rows ?? [];
           const merged = new Map([...kept, ...rows].map((r) => [r.t, r]));
           next.gauge = {
             id,
             at: now,
-            rows: [...merged.values()].filter((r) => r.t > now - 48 * HOUR).sort((a, b) => a.t - b.t),
+            wholeAt: due ? wholeAt : known.wholeAt,
+            rows: [...merged.values()].filter((r) => r.t > now - (HISTORY_HOURS + 2) * HOUR).sort((a, b) => a.t - b.t),
           };
         }).then((e) => compareClock(e?.date)),
       next.place &&
@@ -247,7 +321,7 @@ function createFloodMonitor() {
     if (send) {
       noticeError = await sendNtfy({
         title: STATUS_LABELS[result.status],
-        message: noticeText(result, settings.levels, checked.place?.timeZone),
+        message: noticeText(result, checked.place?.timeZone),
         urgent: result.status === "likely",
       });
       // Only a delivered message counts as sent; otherwise try again next time.
@@ -266,6 +340,7 @@ function createFloodMonitor() {
         await load();
         key = sourceKey(settings);
         if (key) {
+          survey();
           ok = (await collect(key)) && !Object.keys(errors).length;
           if (sourceKey(settings) === key) await notify();
           await inTurn(() => save("state", state));
@@ -290,14 +365,23 @@ function createFloodMonitor() {
     return { id: gauge.id, name: gauge.name, miles };
   };
 
+  // Rough on purpose, for the same reason.
+  const publicLand = () => {
+    if (!surveyed() || !land.hollow) return null;
+    const { acres, roadShare } = land.hollow;
+    return { acres: acres < 1 ? 0 : Number(acres.toPrecision(1)), roadPercent: Math.round(roadShare * 20) * 5 };
+  };
+
   const publicSettings = () => ({
     locationSet: Boolean(settings.location),
     name: settings.name,
     station: settings.station,
-    levels: settings.levels,
+    flood: settings.flood,
     pastFloods: settings.pastFloods,
     gauge: publicGauge(),
-    errors: Object.values(errors),
+    land: publicLand(),
+    surveyed: surveyed(),
+    errors: [...Object.values(errors), ...(landError && !surveyed() ? [landError] : [])],
     reports: reports.slice(-20).reverse(),
     ntfy: { ...ntfyStatus(), error: ntfyStatus().error ?? noticeError },
   });
@@ -320,7 +404,7 @@ function createFloodMonitor() {
       }
       const result = current(now);
       const { reason } = result;
-      const last = reports.at(-1);
+      const last = reportsHere().at(-1);
       const alertsFresh = state.alerts && now - state.alerts.at < ALERTS_MAX_AGE_MS;
       return {
         ...base,
@@ -329,12 +413,11 @@ function createFloodMonitor() {
         validFor: reason === "checking" ? REFRESH_MS : result.validFor,
         checkedAt: state.checkedAt,
         gauge: state.place?.gauge.id ?? null,
-        levels: { ...settings.levels, watchShare: WATCH_SHARE },
+        flood: settings.flood,
         // Null means "couldn't check", which isn't the same as no alerts.
         alerts: alertsFresh ? state.alerts.items.filter((a) => !a.until || a.until > now) : null,
         pastFloods: settings.pastFloods,
-        waterReportedAt:
-          last?.kind === "water" && last.at > Math.max(settings.movedAt, now - WATER_REPORT_MS) ? last.at : null,
+        waterReportedAt: last?.kind === "water" && last.at > now - WATER_REPORT_MS ? last.at : null,
       };
     },
 
@@ -347,10 +430,10 @@ function createFloodMonitor() {
       await load();
       return inTurn(async () => {
         const before = sourceKey(settings);
-        const { movedAt, ...changes } = input; // set here, not by the form
+        const { place, ...changes } = input; // set here, not by the form
         const next = checkSettings(changes, settings);
         const moved = JSON.stringify(next.location) !== JSON.stringify(settings.location);
-        if (moved) next.movedAt = Date.now();
+        if (moved) next.place = randomUUID();
         await save("settings", next);
         settings = next;
         settingsBroken = false;
@@ -359,6 +442,10 @@ function createFloodMonitor() {
           // Readings from the old spot must never be shown for the new one.
           state = emptyState(key);
           errors = {};
+          if (moved) {
+            landError = null;
+            landTriedAt = 0;
+          }
           refresh();
         }
         return publicSettings();
@@ -370,20 +457,23 @@ function createFloodMonitor() {
       await load();
       if (kind !== "water" && kind !== "clear") throw new FloodInputError("Unknown report.");
       if (!settings.location) throw new FloodInputError(REASONS.setup);
-      const { rain12, rain3, hoursReported, gaugeAt, status } = current();
+      const { rain12, level, hoursReported, gaugeAt, status } = current();
       const round = (v) => (v == null ? null : Math.round(v * 100) / 100);
       const report = {
         id: randomUUID(),
+        place: settings.place,
         kind,
         at: Date.now(),
         rain12: round(rain12),
-        rain3: round(rain3),
+        level,
         hoursReported,
         gaugeAt,
         gauge: state.place?.gauge.id ?? null,
         status,
       };
       return inTurn(async () => {
+        // Never write over reports that couldn't be read.
+        if (reportsBroken) await loadReports();
         const next = [...reports, report].slice(-MAX_REPORTS);
         await save("reports", next);
         reports = next;
@@ -406,24 +496,19 @@ function createFloodMonitor() {
 
 // The road's name is left out: a public ntfy topic can be read by anyone who
 // guesses it.
-function noticeText(result, levels, timeZone) {
-  const lines = [];
-  if (result.reason) lines.push(REASONS[result.reason]);
-  if (result.rain12 != null) {
-    lines.push(
-      `${result.rain12.toFixed(2)} in of rain in 12 hours (flood level ${levels.rain12.toFixed(2)}), ` +
-        `heaviest 3 hours ${result.rain3.toFixed(2)} in.`,
-    );
-  }
-  if (result.reachesAt) {
-    const at = nearestHour(result.reachesAt).toLocaleString("en-US", {
+function noticeText(result, timeZone) {
+  const time = (hour) =>
+    hour.toLocaleString("en-US", {
       weekday: "short",
       hour: "numeric",
       minute: "2-digit",
       timeZone: timeZone ?? undefined,
     });
-    lines.push(`Forecast to reach flood level around ${at}${result.orEarlier ? " or earlier" : ""}.`);
-  }
+  const lines = [];
+  if (result.reason) lines.push(REASONS[result.reason]);
+  if (result.rain12 != null) lines.push(`${result.rain12.toFixed(2)} in of rain in the last 12 hours.`);
+  const next = outlook(result, Date.now(), time);
+  if (next) lines.push(`${next}.`);
   lines.push("This is an estimate and can't see the road. Never drive through water.");
   return lines.join("\n");
 }

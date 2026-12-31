@@ -11,8 +11,8 @@ const draftOf = (s) => ({
   location: "",
   name: s.name,
   station: s.station,
-  rain12: String(s.levels.rain12),
-  rain3: String(s.levels.rain3),
+  rain: String(s.flood.rain),
+  clearDays: String(s.flood.clearDays),
   pastFloods: s.pastFloods.map((f) => ({ ...f, rain12: String(f.rain12) })),
 });
 
@@ -44,8 +44,9 @@ export default function FloodTab({ toast }) {
       .catch((e) => setError(e.message));
   }, []);
 
-  // The gauge is looked up after saving, so check back until it's known.
-  const waiting = saved?.locationSet && !saved.gauge && !saved.errors.length;
+  // The gauge and the map are looked up after saving, so check back until both
+  // are known.
+  const waiting = saved?.locationSet && !(saved.gauge && saved.surveyed) && !saved.errors.length;
   useEffect(() => {
     if (!waiting) return;
     const t = setInterval(() => request().then(setSaved, () => {}), 2000);
@@ -73,7 +74,12 @@ export default function FloodTab({ toast }) {
           ...(draft.location.trim() && { location: draft.location }),
           ...(changed("name") && { name: draft.name }),
           ...(changed("station") && { station: draft.station }),
-          ...(changed("rain12", "rain3") && { levels: { rain12: draft.rain12, rain3: draft.rain3 } }),
+          ...(changed("rain", "clearDays") && {
+            flood: {
+              ...(changed("rain") && { rain: draft.rain }),
+              ...(changed("clearDays") && { clearDays: draft.clearDays }),
+            },
+          }),
           ...(changed("pastFloods") && {
             pastFloods: draft.pastFloods.filter((f) => f.label.trim() || f.rain12.trim()),
           }),
@@ -148,18 +154,23 @@ export default function FloodTab({ toast }) {
         </section>
 
         <section>
-          <SectionTitle>Flood level</SectionTitle>
+          <SectionTitle>How it floods</SectionTitle>
           <div className="grid grid-cols-2 gap-3">
-            <Field label="In 12 hours">
-              <Inches value={draft.rain12} onChange={(rain12) => set({ rain12 })} label="Flood level in 12 hours" />
+            <Field label="Rain that floods it">
+              <Amount value={draft.rain} onChange={(rain) => set({ rain })} label="Rain that floods it" />
             </Field>
-            <Field label="In 3 hours">
-              <Inches value={draft.rain3} onChange={(rain3) => set({ rain3 })} label="Flood level in 3 hours" />
+            <Field label="Time to clear">
+              <Amount
+                value={draft.clearDays}
+                onChange={(clearDays) => set({ clearDays })}
+                label="Time to clear"
+                unit="days"
+              />
             </Field>
           </div>
           <p className="text-xs text-fg-3 mt-3 leading-relaxed">
-            Flooding is likely once both are reached. The tile says to watch the road from 70% of either one, or when
-            the forecast reaches the 12-hour level within 12 hours.
+            The rain that first puts water on the road after a dry spell, and how long the water stays once a big storm
+            is over. {landHint(saved)}
           </p>
         </section>
 
@@ -176,7 +187,7 @@ export default function FloodTab({ toast }) {
                   className={inputClass}
                 />
                 <div className="w-28 shrink-0">
-                  <Inches
+                  <Amount
                     value={f.rain12}
                     onChange={(rain12) => setFlood(f.id, { rain12 })}
                     label="Most rain in 12 hours"
@@ -215,7 +226,7 @@ export default function FloodTab({ toast }) {
       <section>
         <SectionTitle>What you&apos;ve seen</SectionTitle>
         <p className="text-sm text-fg-2 mb-3">
-          Save what the road is doing, along with the rain at that moment, to help set the levels later.
+          Say what the road is doing. It corrects the estimate straight away, and is saved with the rain at that moment.
         </p>
         <ReportButtons onSaved={() => request().then(setSaved, () => {})} />
         {saved.reports.length > 0 && (
@@ -226,9 +237,7 @@ export default function FloodTab({ toast }) {
                   <div className="text-sm">{r.kind === "water" ? "Water on road" : "Clear"}</div>
                   <div className="text-xs text-fg-3 truncate">
                     {new Date(r.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })} ·{" "}
-                    {r.rain12 == null
-                      ? "no rain reading"
-                      : `${r.rain12.toFixed(2)} in / 12 h, ${r.rain3.toFixed(2)} in / 3 h`}
+                    {r.rain12 == null ? "no rain reading" : `${r.rain12.toFixed(2)} in of rain in 12 hours`}
                   </div>
                 </div>
                 <IconButton
@@ -266,17 +275,27 @@ function gaugeHint({ gauge, locationSet }, waiting) {
   return locationSet ? "Not found yet." : "An airport code like KJFK, or blank for the nearest one.";
 }
 
-function Inches({ value, onChange, label }) {
+function landHint({ land, surveyed, locationSet }) {
+  if (land) {
+    const size = land.acres ? `about ${land.acres} ${land.acres === 1 ? "acre" : "acres"}` : "less than an acre";
+    const share = land.roadPercent ? `about ${land.roadPercent}%` : "only slightly";
+    return `The road sits in a low spot of ${size}, and water reaches it when that's ${share} full.`;
+  }
+  if (surveyed && locationSet) return "The elevation map shows no low spot here, so a typical one is used.";
+  return locationSet ? "The elevation map hasn't loaded yet, so a typical low spot is used for now." : "";
+}
+
+function Amount({ value, onChange, label, unit = "in" }) {
   return (
     <div className="relative">
       <input
         value={value}
         onChange={(e) => onChange(e.target.value)}
         inputMode="decimal"
-        aria-label={`${label}, in inches`}
-        className={cx(inputClass, "pr-8 tabular-nums")}
+        aria-label={`${label}, in ${unit === "in" ? "inches" : unit}`}
+        className={cx(inputClass, "tabular-nums", unit === "in" ? "pr-8" : "pr-12")}
       />
-      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-fg-3">in</span>
+      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-fg-3">{unit}</span>
     </div>
   );
 }

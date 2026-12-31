@@ -71,6 +71,13 @@ export function LineChart({
     run.map((i, k) => `${k ? "L" : "M"}${x(i).toFixed(1)},${y(values[i]).toFixed(1)}`).join("");
   const areaPath = (values, run) => `${linePath(values, run)}L${x(run.at(-1))},${height}L${x(run[0])},${height}Z`;
   const lastIndex = (values) => values.findLastIndex((v) => v != null);
+  // The level's label goes on whichever side the lines stay further away from it.
+  const clearance = (from, to) => {
+    const values = series.flatMap((s) => s.values.slice(from, to)).filter((v) => v != null);
+    return Math.min(...values.map((v) => Math.abs(y(v) - y(line.value))));
+  };
+  const side = Math.ceil(n * 0.12);
+  const labelRight = line && clearance(n - side, n) > clearance(0, side);
 
   const onMove = (e) => {
     if (n < 2) return;
@@ -96,7 +103,13 @@ export function LineChart({
           {line && (
             <g>
               <line x1={0} x2={width} y1={y(line.value)} y2={y(line.value)} stroke={line.color} strokeWidth={1.5} />
-              <text x={0} y={y(line.value) + (y(line.value) < 16 ? 13 : -5)} fontSize={11} fill="var(--text-2)">
+              <text
+                x={labelRight ? width : 0}
+                y={y(line.value) + (y(line.value) < 16 ? 13 : -5)}
+                textAnchor={labelRight ? "end" : "start"}
+                fontSize={11}
+                fill="var(--text-2)"
+              >
                 {line.label}
               </text>
             </g>
@@ -181,13 +194,14 @@ export function LineChart({
   );
 }
 
-export function Meter({ value, color, height = 6 }) {
+export function Meter({ value, color, height = 6, label }) {
   const pct = Math.max(0, Math.min(100, value ?? 0));
   return (
     <div
       className="w-full overflow-hidden rounded-full"
       style={{ height, background: `color-mix(in srgb, ${color} 18%, transparent)` }}
       role="meter"
+      aria-label={label}
       aria-valuenow={Math.round(pct)}
       aria-valuemin={0}
       aria-valuemax={100}

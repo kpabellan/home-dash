@@ -7,8 +7,7 @@ import { LineChart, Meter, useElementSize } from "../charts";
 import { Button, cx } from "../ui";
 import { EmptyState, SetupButton, WidgetHeader } from "./common";
 import { scheduleLabel } from "./sounds";
-import { HOUR, STATUS_LABELS, nearestHour, reaches } from "@/lib/flood";
-import { formatTime } from "@/lib/format";
+import { HOUR, STATUS_LABELS, nearestHour, outlook } from "@/lib/flood";
 import { refreshPoll } from "@/lib/usePoll";
 
 const STATUS = {
@@ -52,7 +51,8 @@ function useFloodStatus() {
       message: error || elapsed < 0 ? "Lost contact with the dashboard server." : "Checking again…",
       offline: true,
       rain12: null,
-      rain3: null,
+      level: null,
+      fill: null,
       alerts: null,
       chart: [],
     };
@@ -60,25 +60,9 @@ function useFloodStatus() {
   return data;
 }
 
-// When the road might flood, in one line. Never says "not forecast" unless the
-// forecast is there to back it up.
-function outlook(data, now, hour12) {
-  const at = (t) => scheduleLabel(nearestHour(t), now, hour12);
-  if (data.reachedNow && data.rain12 != null) return "12-hour rain is at flood level now";
-  if (data.reachesAt) {
-    // Without the server, the last prediction can be long past.
-    if (data.offline && data.reachesAt < now) return "May have reached flood level since";
-    if (data.reachesAt - now < HOUR) return "Could reach flood level within the hour";
-    return `Could reach flood level around ${at(data.reachesAt)}${data.orEarlier ? " or earlier" : ""}`;
-  }
-  if (data.status === "unknown" || !data.forecastUntil) return null;
-  if (data.forecastUntil - now > 46 * HOUR) return "Not forecast to reach flood level in the next 48 hours";
-  return `Not forecast to reach flood level through ${at(data.forecastUntil)}`;
-}
-
 function Status({ data, now, hour12, compact }) {
   const { Icon, color } = STATUS[data.status];
-  const next = outlook(data, now, hour12);
+  const next = outlook(data, now, (t) => scheduleLabel(t, now, hour12));
   return (
     <div className={cx("flex shrink-0", compact ? "gap-2" : "gap-3")}>
       <Icon size={compact ? 20 : 30} style={{ color }} className="shrink-0 mt-0.5" />
@@ -120,53 +104,42 @@ function Alerts({ data, now, hour12, max, compact }) {
   );
 }
 
-// Blue for rain, then the status colors, on the same cutoffs as the status.
-function levelColor(rain, level, watchShare) {
-  if (reaches(rain, level)) return "var(--bad)";
-  if (reaches(rain, level * watchShare)) return "var(--warn)";
-  return "var(--series-1)";
-}
-
-// No bar at all without a total: an empty one would look like a dry day.
-function RainMeter({ label, title, rain, level, watchShare, partial, narrow }) {
+// No bar at all without a reading: an empty one would look like a dry day.
+function LabeledMeter({ label, title, text, value, color }) {
   return (
     <div className="flex-1 min-w-0" title={title}>
       <div className="flex items-baseline justify-between gap-2 text-xs mb-1.5">
         <span className="text-fg-3 truncate">{label}</span>
-        <span className="tabular-nums whitespace-nowrap">
-          {partial && rain != null && <span className="text-fg-3">at least </span>}
-          <span className="font-medium">{rain == null ? "No reading" : rain.toFixed(2)}</span>
-          {rain != null && <span className="text-fg-3">{partial && narrow ? " in" : ` / ${inches(level)}`}</span>}
-        </span>
+        <span className="font-medium tabular-nums whitespace-nowrap">{text}</span>
       </div>
-      {rain != null && <Meter value={(rain / level) * 100} color={levelColor(rain, level, watchShare)} />}
+      {value != null && <Meter value={value * 100} color={color} label={title} />}
     </div>
   );
 }
 
+// How deep it might be over the road is never shown: it's too rough to act on.
+const waterLevel = ({ reachedNow, level }) =>
+  level == null ? "Unknown" : reachedNow ? "Over the road" : `${Math.max(0.1, -level).toFixed(1)} ft below`;
+
 function Meters({ data, narrow }) {
-  if (!data.levels) return null;
-  const { rain12, rain3, watchShare } = data.levels;
-  const partial = data.hoursReported < 12;
+  if (!data.flood) return null;
+  const { fill, rain12, hoursReported, status } = data;
+  const partial = hoursReported < 12;
   return (
     <div className="flex gap-4 shrink-0">
-      <RainMeter
-        label={narrow ? "12 h" : "12 hours"}
-        title="Rain in the last 12 hours"
-        rain={data.rain12}
-        level={rain12}
-        watchShare={watchShare}
-        partial={partial}
-        narrow={narrow}
+      <LabeledMeter
+        label={narrow ? "Water" : "Water level"}
+        title="Estimated water in the low spot, compared with the road"
+        text={waterLevel(data)}
+        value={fill}
+        color={status === "likely" ? "var(--bad)" : status === "watch" ? "var(--warn)" : "var(--series-1)"}
       />
-      <RainMeter
-        label={narrow ? "3 h" : "3 hours"}
-        title="Heaviest 3 hours of the last 12"
-        rain={data.rain3}
-        level={rain3}
-        watchShare={watchShare}
-        partial={partial}
-        narrow={narrow}
+      <LabeledMeter
+        label={narrow ? "12 h" : "12 hours"}
+        title={`Rain in the last 12 hours. About ${inches(data.flood.rain)} floods the road when the low spot is empty.`}
+        text={rain12 == null ? "No reading" : `${partial ? "at least " : ""}${inches(rain12)}`}
+        value={rain12 == null ? null : rain12 / data.flood.rain}
+        color="var(--series-1)"
       />
     </div>
   );
@@ -194,9 +167,9 @@ function Key({ color, dashed, children }) {
   );
 }
 
-function RainChart({ data, now, hour12, compact }) {
-  const { chart, levels } = data;
-  if (!chart?.length || !levels) return <div className="flex-1 min-h-0" />;
+function WaterChart({ data, now, hour12, compact }) {
+  const { chart } = data;
+  if (!chart?.length) return <div className="flex-1 min-h-0" />;
   const last = chart.length - 1;
   const nowIndex = Math.min(last, Math.max(0, (now - chart[0].t) / HOUR));
   // Matches how LineChart spaces its points.
@@ -207,14 +180,13 @@ function RainChart({ data, now, hour12, compact }) {
       ({ date, i }) =>
         date.getHours() === 0 && Math.abs(i - nowIndex) > last * (compact ? 0.2 : 0.12) && i < last * 0.93,
     );
-  const peak = data.peak && data.status !== "unknown" ? `, forecast to peak at ${inches(data.peak.rain)}` : "";
 
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-1.5">
       <div className="flex items-center justify-between gap-3 text-[11px] text-fg-3 shrink-0">
-        <span className="truncate">{compact ? "12-hour rain" : "Rolling 12-hour rain"}</span>
+        <span className="truncate">{compact ? "Water" : "Water in the low spot"}</span>
         <span className="flex gap-3 shrink-0">
-          {!compact && <Key color={MEASURED}>Measured</Key>}
+          {!compact && <Key color={MEASURED}>So far</Key>}
           <Key color={FORECAST} dashed>
             Forecast
           </Key>
@@ -223,7 +195,7 @@ function RainChart({ data, now, hour12, compact }) {
       <div
         className="flex-1 min-h-0 relative"
         role="img"
-        aria-label={`Rolling 12-hour rain: ${inches(data.rain12)} now${peak}. Flood level ${inches(levels.rain12)}.`}
+        aria-label={`Estimated water level so far, then as forecast. Now: ${waterLevel(data)}.`}
       >
         <div className="absolute inset-y-0 w-px bg-[var(--hairline)]" style={{ left: left(nowIndex) }} />
         <LineChart
@@ -236,15 +208,15 @@ function RainChart({ data, now, hour12, compact }) {
               dashed: true,
               dot: false,
             },
-            { key: "measured", label: "measured", values: chart.map((c) => c.measured), color: MEASURED },
+            { key: "measured", label: "so far", values: chart.map((c) => c.measured), color: MEASURED },
           ]}
           times={chart.map((c) => c.t)}
           line={{
-            value: levels.rain12,
+            value: 1,
             color: "var(--bad)",
-            label: `${compact ? "" : "Flood level "}${inches(levels.rain12)}`,
+            label: "Road",
           }}
-          format={inches}
+          format={(fill) => (fill >= 1 ? "Over the road" : `${Math.round(fill * 100)}% of the way up`)}
           formatTime={(at) => scheduleLabel(at, now, hour12)}
           nullLabel={null}
         />
@@ -271,10 +243,9 @@ function RainChart({ data, now, hour12, compact }) {
 function PastFloods({ data, max }) {
   const floods = (data.pastFloods ?? []).slice(0, max);
   if (!floods.length) return null;
-  const { rain12: level, watchShare } = data.levels;
-  const top = Math.max(level, data.rain12 ?? 0, ...floods.map((f) => f.rain12));
+  const top = Math.max(data.rain12 ?? 0, data.flood.rain, ...floods.map((f) => f.rain12));
   const rows = [
-    { id: "now", label: "Now", rain: data.rain12, color: levelColor(data.rain12, level, watchShare) },
+    { id: "now", label: "Now", rain: data.rain12, color: "var(--series-1)" },
     ...floods.map((f) => ({ id: f.id, label: f.label, rain: f.rain12, color: "var(--text-3)" })),
   ];
   return (
@@ -283,7 +254,11 @@ function PastFloods({ data, max }) {
       {rows.map((r) => (
         <div key={r.id} className="h-5 grid grid-cols-[5.5rem_1fr_3.2rem] items-center gap-2 text-xs">
           <span className={cx("truncate", r.id === "now" ? "font-medium" : "text-fg-2")}>{r.label}</span>
-          {r.rain == null ? <span /> : <Meter value={(r.rain / top) * 100} color={r.color} height={4} />}
+          {r.rain == null ? (
+            <span />
+          ) : (
+            <Meter value={(r.rain / top) * 100} color={r.color} height={4} label={r.label} />
+          )}
           <span className="text-right tabular-nums">{inches(r.rain)}</span>
         </div>
       ))}
@@ -380,8 +355,8 @@ export function FloodWidget() {
     );
     const reported = data.waterReportedAt && (
       <div className="shrink-0 flex items-center gap-1.5 text-xs text-fg-2">
-        <Droplets size={13} className="text-fg-3" /> Water reported at{" "}
-        {formatTime(new Date(data.waterReportedAt), { hour12 })}
+        <Droplets size={13} className="text-fg-3" /> Water reported{" "}
+        {scheduleLabel(new Date(data.waterReportedAt), now, hour12)}
       </div>
     );
     const safety = (
@@ -401,11 +376,11 @@ export function FloodWidget() {
               <Alerts {...shared} max={height < 300 || (busy && height < 400) ? 1 : busy ? 2 : 3} />
               {!short && reported}
               {height >= 300 && <Meters data={data} narrow={width < 800} />}
-              {height >= 400 && data.levels && <PastFloods data={data} max={height >= 500 ? 6 : busy ? 2 : 3} />}
+              {height >= 400 && data.flood && <PastFloods data={data} max={height >= 500 ? 6 : busy ? 2 : 3} />}
               {height >= 300 && !data.offline && <ReportButtons className="mt-auto" />}
             </div>
             <div className="flex-1 min-w-0 flex flex-col">
-              <RainChart {...shared} />
+              <WaterChart {...shared} />
             </div>
           </div>
         ) : (
@@ -414,8 +389,8 @@ export function FloodWidget() {
             <Alerts {...shared} max={height >= 520 ? 2 : 1} compact={compact} />
             {height >= 300 && reported}
             {height >= 260 && !compact && <Meters data={data} narrow={width < 400} />}
-            {height >= 260 && <RainChart {...shared} compact={compact} />}
-            {height >= 520 && !compact && data.levels && <PastFloods data={data} max={3} />}
+            {height >= 260 && <WaterChart {...shared} compact={compact} />}
+            {height >= 520 && !compact && data.flood && <PastFloods data={data} max={3} />}
             {height >= 400 && !compact && !data.offline && <ReportButtons />}
           </div>
         )}

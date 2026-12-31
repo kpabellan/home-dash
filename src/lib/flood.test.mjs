@@ -2,10 +2,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  DEFAULT_LEVELS,
+  DEFAULT_FLOOD,
+  HISTORY_HOURS,
   HOUR,
   estimate,
   hourlyRain,
+  outlook,
   parseAlerts,
   parseForecast,
   parseGauge,
@@ -14,6 +16,7 @@ import {
   trackStatus,
   updateForecastLog,
 } from "./flood.js";
+import { TYPICAL_HOLLOW, findHollow, waterModel } from "./landscape.js";
 
 const MINUTE = 60000;
 const NOW = Date.UTC(2030, 0, 10, 12, 10);
@@ -21,7 +24,7 @@ const END = Date.UTC(2030, 0, 10, 11, 51); // the newest hourly report
 
 // Hourly reports at :51, newest last. `hours[0]` is the most recent hour.
 const gauge = (hours = []) =>
-  Array.from({ length: 40 }, (_, i) => ({ t: END - i * HOUR, rain: hours[i] ?? 0 })).reverse();
+  Array.from({ length: HISTORY_HOURS + 2 }, (_, i) => ({ t: END - i * HOUR, rain: hours[i] ?? 0 })).reverse();
 // Six-hour forecast blocks starting at 06:00 UTC, before now.
 const forecast = (blocks = [], extra = {}) => ({
   issuedAt: NOW - 2 * HOUR,
@@ -33,8 +36,9 @@ const forecast = (blocks = [], extra = {}) => ({
   ...extra,
 });
 const run = (over = {}) =>
-  estimate({ rows: gauge(), forecast: forecast(), levels: DEFAULT_LEVELS, now: NOW, checkedAt: NOW, ...over });
-const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, `${a} is not ${b}`);
+  estimate({ rows: gauge(), forecast: forecast(), flood: DEFAULT_FLOOD, now: NOW, checkedAt: NOW, ...over });
+const randomizer = (seed) => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const near = (a, b, by = 1e-6) => assert.ok(Math.abs(a - b) < by, `${a} is not ${b}`);
 
 // ---- Each status -----------------------------------------------------------
 
@@ -43,66 +47,169 @@ test("dry with a dry forecast: unlikely", () => {
   assert.equal(r.status, "unlikely");
   assert.equal(r.hoursReported, 12);
   assert.equal(r.reachesAt, null);
+  assert.equal(r.clearsAt, null);
 });
 
-test("likely needs both levels", () => {
-  assert.equal(run({ rows: gauge([0.2, 0.2, 0.2, 0.25]) }).status, "likely");
-  const steady = run({ rows: gauge(Array(12).fill(0.08)) });
-  assert.equal(steady.status, "watch");
-  assert.equal(steady.reachedNow, true);
-  assert.equal(steady.reachesAt, null);
+test("likely once enough rain has run in, watch from 70% of it", () => {
+  assert.equal(run({ rows: gauge([0.35]) }).status, "likely");
+  assert.equal(run({ rows: gauge([0.1, 0.1, 0.1, 0.1]) }).status, "likely");
+  assert.equal(run({ rows: gauge([0.25]) }).status, "watch");
+  assert.equal(run({ rows: gauge([0.15]) }).status, "unlikely");
 });
 
-test("levels are reached exactly, whatever the rounding", () => {
-  for (const hours of [
-    [0.1, 0.2, 0.3, 0.25],
-    [0.3, 0.2, 0.1, 0.07, 0.07, 0.11],
-    [0.35, 0.15, 0.1, 0.05, 0.2],
-  ])
-    assert.equal(run({ rows: gauge(hours) }).status, "likely");
-  assert.equal(run({ rows: gauge([0.2, 0.2, 0.2, 0.24]) }).status, "watch");
+test("the water stays after the rain stops, then clears", () => {
+  const storm = Array(12).fill(0.16); // 1.92 in
+  const after = (dry) => run({ rows: gauge([...Array(dry).fill(0), ...storm]) });
+  for (const dry of [0, 6, 13, 24, 36, 46]) assert.equal(after(dry).status, "likely", `${dry} hours after`);
+  assert.ok(after(13).rain12 < 0.01); // nothing left in the 12-hour total by then
+  assert.equal(after(72).status, "unlikely");
+  assert.ok(after(6).level > after(24).level);
 });
 
-test("watch from 70% of either level", () => {
-  assert.equal(run({ rows: gauge([0.42]) }).status, "watch");
-  assert.equal(run({ rows: gauge([0.41]) }).status, "unlikely");
-  assert.equal(run({ rows: gauge(Array(12).fill(0.05)) }).status, "watch");
-  assert.equal(run({ rows: gauge(Array(12).fill(0.049)) }).status, "unlikely");
+test("a small flood is watched until the time to clear is over", () => {
+  const after = (dry) => run({ rows: gauge([...Array(dry).fill(0), 0.4]) });
+  for (const dry of [0, 6, 12, 18]) assert.equal(after(dry).status, "likely", `${dry} hours after`);
+  for (const dry of [24, 30, 36, 40]) assert.notEqual(after(dry).status, "unlikely", `${dry} hours after`);
+  assert.equal(after(36).because, "draining");
+  assert.equal(after(60).status, "unlikely");
 });
 
-test("watch when the forecast reaches flood level within 12 hours, not later", () => {
-  assert.equal(run({ forecast: forecast([0, 1.2]) }).status, "watch");
-  const later = run({ forecast: forecast([0, 0, 0, 0, 1.2]) });
+test("it says when the water should clear, counting rain still to come", () => {
+  const dry = run({ rows: gauge([...Array(6).fill(0), ...Array(12).fill(0.16)]) });
+  assert.ok(dry.clearsAt > NOW + 38 * HOUR && dry.clearsAt <= NOW + 43 * HOUR);
+  const small = gauge([...Array(18).fill(0), 0.4]);
+  const first = run({ rows: small }).clearsAt;
+  const more = run({ rows: small, forecast: forecast([0, 0, 0.05]) }).clearsAt;
+  assert.ok(first && (more == null || more > first));
+  // No promise that it clears without the whole forecast.
+  const short = forecast();
+  short.blocks = short.blocks.slice(0, 5);
+  assert.equal(run({ rows: small, forecast: short }).clearsAt, null);
+  assert.equal(run({ rows: small, forecast: null }).clearsAt, null);
+});
+
+test("rain on a low spot that's still partly full floods sooner", () => {
+  const before = [...Array(32).fill(0), 0.5];
+  assert.equal(run({ rows: gauge([0.2]) }).status, "unlikely");
+  assert.notEqual(run({ rows: gauge([0, ...before]) }).status, "likely");
+  assert.equal(run({ rows: gauge([0.2, ...before]) }).status, "likely");
+});
+
+test("watch when the forecast floods it within 12 hours, not later", () => {
+  assert.equal(run({ forecast: forecast([0, 0.6]) }).status, "watch");
+  const later = run({ forecast: forecast([0, 0, 0, 0, 0.6]) });
   assert.equal(later.status, "unlikely");
   assert.ok(later.reachesAt > NOW + 12 * HOUR);
 });
 
-test("edited levels are used", () => {
-  const levels = { rain12: 2, rain3: 1.5 };
-  assert.equal(run({ rows: gauge([0.2, 0.2, 0.2, 0.25]), levels }).status, "unlikely");
+test("edited numbers and a different hollow are used", () => {
+  assert.equal(run({ rows: gauge([0.5]), flood: { rain: 2, clearDays: 2 } }).status, "unlikely");
+  const storm = gauge([...Array(24).fill(0), 1.5]);
+  assert.equal(run({ rows: storm }).status, "likely");
+  assert.equal(run({ rows: storm, flood: { rain: 0.3, clearDays: 0.5 } }).status, "unlikely");
+  // This one is nearly full before it reaches the road, so it can't hold much more.
+  const brim = { levels: [-3, 0, 0.3], volumes: [0, 1, 1.1] };
+  assert.ok(run({ rows: gauge([1.5]), hollow: brim }).level <= 0.3);
+});
+
+// ---- What people report ----------------------------------------------------
+
+test("water seen on the road counts at once, and drains like any flood", () => {
+  const seen = (hoursAgo, kind = "water") => [{ at: NOW - hoursAgo * HOUR, kind }];
+  assert.equal(run({ seen: seen(0) }).status, "likely");
+  assert.equal(run({ seen: seen(24) }).status, "likely");
+  for (const hours of [30, 36, 42])
+    assert.notEqual(run({ seen: seen(hours) }).status, "unlikely", `${hours} hours ago`);
+  assert.equal(run({ seen: seen(72) }).status, "unlikely");
+  assert.equal(run({ seen: [{ at: NOW + HOUR, kind: "water" }] }).status, "unlikely");
+});
+
+test("water seen on the road counts even with the gauge down", () => {
+  const seen = [{ at: NOW - HOUR, kind: "water" }];
+  const old = run({ seen, rows: gauge().filter((r) => r.t < NOW - 3 * HOUR) });
+  assert.deepEqual([old.status, old.reason, old.level, old.clearsAt], ["likely", "gauge-old", null, null]);
+  assert.equal(run({ seen, rows: [] }).status, "likely");
+  assert.equal(run({ seen, checkedAt: NOW - 40 * MINUTE }).status, "likely");
+  // Not once it could have drained, after "Clear", or on a clock that's wrong.
+  assert.equal(run({ seen: [{ at: NOW - 60 * HOUR, kind: "water" }], rows: [] }).status, "unknown");
+  assert.equal(run({ seen: [...seen, { at: NOW, kind: "clear" }], rows: [] }).status, "unknown");
+  assert.equal(run({ seen, clockWrong: true }).status, "unknown");
+});
+
+test("a clear road resets the estimate until it rains again", () => {
+  const seen = [{ at: NOW - 5 * MINUTE, kind: "clear" }];
+  const rows = gauge(Array(6).fill(0.2));
+  assert.equal(run({ rows }).status, "likely");
+  assert.equal(run({ rows, seen }).status, "unlikely");
+  assert.equal(run({ rows, seen, forecast: forecast([0, 0.6]) }).status, "watch");
+  // Rain after the report brings it back.
+  assert.equal(run({ rows, seen: [{ at: NOW - 4 * HOUR, kind: "clear" }] }).status, "likely");
+  // It also settles hours the gauge missed before it, but not a dead gauge.
+  const gap = gauge().filter((r) => r.t !== END - 5 * HOUR);
+  assert.equal(run({ rows: gap }).status, "unknown");
+  assert.equal(run({ rows: gap, seen }).status, "unlikely");
+  assert.equal(run({ rows: gauge().filter((r) => r.t < NOW - 3 * HOUR), seen }).reason, "gauge-old");
+});
+
+test("rain later in the same hour isn't wiped by an earlier clear", () => {
+  const seen = (minutes) => [{ at: END - minutes * MINUTE, kind: "clear" }];
+  const rows = gauge([1]);
+  assert.equal(run({ rows, seen: seen(50) }).status, "likely");
+  // Pressed late in the hour it covers most of the rain, but not for certain.
+  assert.equal(run({ rows, seen: seen(2) }).status, "watch");
+  // A reading at that moment settles it.
+  const special = { t: END - 3 * MINUTE, rain: 1 };
+  assert.equal(run({ rows: [...rows.slice(0, -1), special, rows.at(-1)], seen: seen(2) }).status, "unlikely");
+  // The same goes for the hour in progress.
+  const now = [...gauge(), { t: NOW - MINUTE, rain: 0.9 }];
+  assert.equal(run({ rows: now, seen: [{ at: NOW - 17 * MINUTE, kind: "clear" }] }).status, "likely");
 });
 
 // ---- Predicted time --------------------------------------------------------
 
-test("the predicted time is the first hour measured plus forecast rain reaches the level", () => {
-  // 0.4 in measured in the last hour, then 0.1 in every hour from 12:00.
-  const r = run({ rows: gauge([0.4]), forecast: forecast([0, 0.6]) });
-  // 11:51-12:51 has 51 of its 60 minutes after 12:00: 0.4 + 0.085, then +0.1 an hour.
-  assert.equal(r.reachesAt, END + 5 * HOUR);
+test("the predicted time is the first hour the water is over the road", () => {
+  const r = run({ forecast: forecast([0, 0.6]) }); // 0.1 in every hour from 12:00
+  assert.equal(r.reachesAt, END + 4 * HOUR);
+  assert.ok(r.mayReachAt < r.reachesAt); // with more rain than forecast
   assert.equal(r.orEarlier, false);
+  assert.ok(run({ rows: gauge([0.2]), forecast: forecast([0, 0.6]) }).reachesAt < r.reachesAt);
 });
 
 test("rain between the last report and now is neither lost nor counted twice", () => {
-  const rows = [...gauge(), { t: NOW - 5 * MINUTE, rain: 0.1 }]; // 12:05, so far this hour
-  const r = run({ rows, forecast: forecast([0, 0.6]) });
-  near(r.chart.find((c) => c.t === END + HOUR).forecast, 0.1 + 0.1 * (46 / 60));
+  const next = (over) => run({ forecast: forecast([0, 0.6]), ...over }).chart.find((c) => c.t === END + HOUR).forecast;
+  const partial = [...gauge(), { t: NOW - 5 * MINUTE, rain: 0.1 }]; // 12:05, so far this hour
+  // 0.1 so far plus 46 minutes at 0.1 an hour is the same as this much at once.
+  const flat = forecast([0, 0.6]);
+  flat.blocks.push({ start: END, end: END + HOUR, rain: 0.1 + 0.1 * (46 / 60) });
+  const rest = flat.blocks[1];
+  flat.blocks[0].end = END;
+  rest.rain *= (rest.end - END - HOUR) / (rest.end - rest.start);
+  rest.start = END + HOUR;
+  near(next({ rows: partial }), next({ forecast: flat }), 0.002);
 });
 
 test("a prediction with a missing hour says it could be earlier", () => {
-  const rows = gauge([0.1, 0.1, 0.1]).filter((r) => r.t !== END - 4 * HOUR);
+  const rows = gauge([0.1]).filter((r) => r.t !== END - 4 * HOUR);
   const r = run({ rows, forecast: forecast([0, 1.8]) });
   assert.ok(r.reachesAt);
   assert.equal(r.orEarlier, true);
+});
+
+test("the outlook fits the status, and only says not forecast when it's unlikely", () => {
+  const say = (over) => {
+    const r = run(over);
+    return `${r.status}: ${outlook(r, NOW, (t) => t.toISOString().slice(11, 16))}`;
+  };
+  assert.equal(say(), "unlikely: Not forecast to flood in the next 48 hours");
+  assert.equal(say({ rows: gauge([0.25]) }), "watch: A little more rain than the gauge measured would flood it");
+  assert.match(say({ forecast: forecast([0, 0.6]) }), /^watch: Water could reach the road around 16:00$/);
+  assert.match(say({ forecast: forecast([0, 0.28]) }), /^watch: Could flood around .* if it rains more than forecast$/);
+  assert.match(say({ forecast: forecast([0, 0, 0, 0, 0.28]) }), /^unlikely: Could flood around/);
+  assert.match(say({ rows: gauge([...Array(12).fill(0), 1]) }), /^likely: Water may stay until about/);
+  assert.match(say({ rows: gauge([...Array(36).fill(0), 0.4]) }), /^watch: Water may still be there until about/);
+  assert.equal(say({ rows: gauge([1]), forecast: null }), "likely: Water is probably on the road");
+  assert.equal(say({ rows: [] }), "unknown: null");
+  assert.match(say({ rows: [], seen: [{ at: NOW, kind: "water" }] }), /^likely: Water was reported/);
 });
 
 // ---- Missing or bad data never reads as "unlikely" -------------------------
@@ -112,6 +219,49 @@ test("losing any one of the last 12 hours blocks unlikely", () => {
   for (let i = 1; i < 12; i++) {
     const r = run({ rows: gauge().filter((x) => x.t !== END - i * HOUR) });
     assert.equal(r.status, "unknown", `hour ${i}`);
+  }
+});
+
+test("an older missing hour matters only while its water could still be there", () => {
+  const without = (i) => run({ rows: gauge().filter((x) => x.t !== END - i * HOUR) }).status;
+  assert.equal(without(5), "unknown");
+  for (const days of [3, 7, 13]) assert.equal(without(days * 24), "unlikely", `${days} days ago`);
+  // Several in a row could have held a lot more.
+  const outage = gauge().filter((x) => x.t > END - 30 * HOUR || x.t < END - 50 * HOUR);
+  assert.equal(run({ rows: outage }).status, "unknown");
+  assert.ok(run({ rows: outage }).chart.some((c) => c.t <= END && c.measured == null));
+  // A record that only goes back a day says nothing about yesterday's flood.
+  assert.equal(run({ rows: gauge().slice(-24) }).reason, "hours-missing");
+});
+
+test("a lone missing hour is let go after half a day only if all around it was dry", () => {
+  const log = {};
+  for (let i = -48; i < 60; i++) log[Date.UTC(2030, 0, 10, 11) - i * HOUR] = 0;
+  const without = (i, hours, forecastLog = log) =>
+    run({ rows: gauge(hours).filter((x) => x.t !== END - i * HOUR), forecastLog }).status;
+  assert.equal(without(11), "unknown");
+  assert.equal(without(13), "unlikely");
+  assert.equal(without(13, [], {}), "unknown"); // nothing says what was forecast
+  for (const hour of [19, 22, 24]) {
+    assert.equal(
+      without(13, [], { ...log, [Date.UTC(2030, 0, 9, hour)]: 0.05 }),
+      "unknown",
+      `rain forecast at ${hour}`,
+    );
+  }
+  assert.equal(without(13, [...Array(12).fill(0), 0.02]), "unknown");
+  assert.equal(without(13, [...Array(14).fill(0), 0.02]), "unknown");
+});
+
+test("no missing hour can hide a cloudburst for as long as its water would stay", () => {
+  for (let i = 0; i <= 40; i++) {
+    const hours = Array(i + 1).fill(0);
+    hours[i] = 2;
+    const rows = gauge(hours);
+    if (i <= 36) assert.equal(run({ rows }).status, "likely", `${i} hours ago`);
+    const r = run({ rows: rows.map((x) => (x.t === END - i * HOUR ? { ...x, rain: null } : x)) });
+    assert.equal(r.status, "unknown", `${i} hours ago, blank`);
+    assert.equal(r.level, null);
   }
 });
 
@@ -138,6 +288,7 @@ test("a dead gauge is unknown, even after heavy rain, and shows no totals", () =
   assert.equal(r.status, "unknown");
   assert.equal(r.reason, "gauge-old");
   assert.equal(r.rain12, null);
+  assert.equal(r.level, null);
   assert.equal(run({ rows: [] }).reason, "no-gauge");
 });
 
@@ -161,7 +312,7 @@ test("a failed, old, short or gappy forecast is unknown", () => {
 
 test("a failed forecast still lets measured rain count", () => {
   assert.equal(run({ rows: gauge([0.3, 0.3, 0.3]), forecast: null }).status, "likely");
-  assert.equal(run({ rows: gauge([0.45]), forecast: null }).status, "watch");
+  assert.equal(run({ rows: gauge([0.25]), forecast: null }).status, "watch");
 });
 
 test("a gauge that stays dry through heavy forecast rain is suspect", () => {
@@ -176,13 +327,15 @@ test("a gauge that stays dry through heavy forecast rain is suspect", () => {
   assert.equal(run({ forecastLog: log, rows: gauge([0, 0, 0, 0, 0, 0, 0.3, 0.3, 0.35]) }).status, "likely");
 });
 
-test("a stopped server, a wrong clock and broken levels are unknown", () => {
+test("a stopped server, a wrong clock and broken settings are unknown", () => {
   assert.equal(run({ checkedAt: NOW - 31 * MINUTE }).reason, "not-updating");
   assert.equal(run({ checkedAt: null }).status, "unknown");
   assert.equal(run({ clockWrong: true }).reason, "clock");
   assert.equal(run({ now: NOW - 5 * HOUR, checkedAt: NOW - 5 * HOUR, rows: gauge().slice(-5) }).status, "unknown");
-  for (const rain12 of [NaN, undefined, null, 0, "0.85"])
-    assert.equal(run({ rows: gauge([1, 1, 1]), levels: { rain12, rain3: 0.6 } }).status, "unknown");
+  for (const bad of [NaN, undefined, null, 0, "0.3"]) {
+    assert.equal(run({ flood: { rain: bad, clearDays: 2 } }).status, "unknown");
+    assert.equal(run({ flood: { rain: 0.3, clearDays: bad } }).status, "unknown");
+  }
 });
 
 test("the result expires in the browser", () => {
@@ -223,7 +376,7 @@ test("a report just after the hourly one belongs to the next hour", () => {
   near(run({ rows: sorted([...gauge([0.6, 0.05]), after(1, 5, 0.3)]) }).rain12, 0.65);
   const r = run({ rows: [...gauge([0.1]), after(0, 5, 0.35)] });
   near(r.rain12, 0.45);
-  assert.equal(r.status, "watch");
+  assert.equal(r.status, "likely");
 });
 
 test("a mid-hour report doesn't stand in for the hourly one", () => {
@@ -265,7 +418,7 @@ test("blank readings never hand over to a report that can't show rain", () => {
     gauge([0.4, 0.4, 0.4]).flatMap((r, i) => [
       { t: r.t - 40 * MINUTE, rain: 0 },
       { t: r.t - 20 * MINUTE, rain: 0 },
-      ...change(r, 39 - i),
+      ...change(r, HISTORY_HOURS + 1 - i),
     ]);
   const blank = (r) => [{ ...r, rain: null }];
   assert.equal(run({ rows: three((r, i) => (i >= 20 && i <= 30 ? blank(r) : [r])) }).status, "likely");
@@ -274,25 +427,99 @@ test("blank readings never hand over to a report that can't show rain", () => {
     assert.equal(run({ rows: three((r, i) => (i < hours ? blank(r) : [r])) }).status, "unknown", `${hours} blank`);
 });
 
-test("random readings match a plain sum, and never read lower than they are", () => {
-  let seed = 7;
-  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  for (let n = 0; n < 400; n++) {
-    const hours = Array.from({ length: 40 }, () => (random() < 0.5 ? 0 : Math.round(random() * 20) / 100));
+test("random readings match a plain sum, and more rain never means less water", () => {
+  const random = randomizer(7);
+  for (let n = 0; n < 150; n++) {
+    const hours = Array.from({ length: 200 }, () => (random() < 0.9 ? 0 : Math.round(random() * 20) / 100));
     const specials = Array.from({ length: 6 }, () => {
       const i = Math.floor(random() * 11);
       const minutes = 1 + Math.floor(random() * 58);
       return { t: END - i * HOUR - minutes * MINUTE, rain: Math.round(hours[i] * (1 - minutes / 60) * 100) / 100 };
     });
     const r = run({ rows: sorted([...gauge(hours), ...specials]) });
-    const total = hours.slice(0, 12).reduce((a, b) => a + b, 0);
-    const most3 = Math.max(...Array.from({ length: 10 }, (_, i) => hours[i] + hours[i + 1] + hours[i + 2]));
-    near(r.rain12, total);
-    near(r.rain3, most3);
-    const watch = total >= 0.595 - 1e-6 || most3 >= 0.42 - 1e-6;
-    const likely = total >= 0.85 - 1e-6 && most3 >= 0.6 - 1e-6;
-    assert.equal(r.status, likely ? "likely" : watch ? "watch" : "unlikely");
+    near(
+      r.rain12,
+      hours.slice(0, 12).reduce((a, b) => a + b, 0),
+    );
+    const extra = Math.floor(random() * 48);
+    const wetter = run({ rows: gauge(hours.map((h, i) => (i === extra ? h + 0.2 : h))) });
+    assert.ok(wetter.level >= r.level - 1e-9);
+    // Losing readings can hide water, but never turns a flood into "unlikely".
+    const lost = run({ rows: gauge(hours).filter((row) => row.t === END || random() > 0.05) });
+    assert.ok(lost.level == null || lost.level <= r.level + 1e-9);
+    if (r.status === "likely") assert.notEqual(lost.status, "unlikely");
   }
+});
+
+// ---- The land --------------------------------------------------------------
+
+// A map sloping gently south, with a bowl 60 cells wide and `depth` metres deep.
+const land = ({ depth = 1, notch = null, size = 200 } = {}) => {
+  const ground = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const r = Math.hypot(x - 100, y - 100) / 30;
+      ground[y * size + x] = 50 + (r < 1 ? -depth * (1 - r * r) : 0) - (y > 130 ? (y - 130) * 0.05 : 0);
+    }
+  }
+  if (notch != null) for (let y = 100; y < 145; y++) ground[y * size + 100] = Math.min(ground[y * size + 100], notch);
+  return { ground, width: size, height: size, cellWidth: 3, cellHeight: 3 };
+};
+
+test("the hollow around a road is measured from the ground", () => {
+  // Halfway up the side: 1 - r² = 0.5 at r = 0.707, so 21 cells from the middle.
+  const h = findHollow({ ...land(), column: 121, row: 100 });
+  near(h.levels.at(-1), 0.5 * 3.28084, 0.15);
+  near(h.levels.at(-1) - h.levels[0], 3.28084, 0.6);
+  near(h.acres, 6.25, 0.1); // 60 cells of 3 m across
+  near(h.roadShare, 0.25, 0.03); // a round bowl holds a quarter at half depth
+  assert.equal(h.volumes[0], 0);
+  for (const list of [h.levels, h.volumes]) list.slice(1).forEach((v, i) => assert.ok(v > list[i]));
+  assert.equal(h.volumes[h.levels.indexOf(0)], 1);
+});
+
+test("heavy rain floods the road for a day or more wherever it sits in the hollow", () => {
+  for (const column of [101, 104, 108, 112, 118, 124]) {
+    const hollow = findHollow({ ...land(), column, row: 100 });
+    for (const rain of [1.5, 3]) {
+      for (const dry of [0, 12, 24]) {
+        const r = run({ hollow, rows: gauge([...Array(dry).fill(0), rain / 2, rain / 2]) });
+        assert.equal(r.status, "likely", `${rain} in, ${dry} hours ago, ${hollow.roadShare} full`);
+      }
+    }
+    assert.equal(run({ hollow, rows: gauge([0.3]) }).status, "likely");
+    assert.equal(run({ hollow, rows: gauge([...Array(60).fill(0), 3]) }).status, "unlikely");
+  }
+});
+
+test("a way out lowers the water, and level ground isn't a hollow", () => {
+  const drained = findHollow({ ...land({ notch: 49.7 }), column: 121, row: 100 });
+  assert.ok(drained.levels.at(-1) < 0.75);
+  assert.equal(findHollow({ ...land(), column: 20, row: 20 }), null);
+  assert.equal(findHollow({ ...land({ depth: 0.05 }), column: 100, row: 100 }), null);
+  const hole = land();
+  hole.ground.fill(NaN);
+  assert.throws(() => findHollow({ ...hole, column: 100, row: 100 }));
+  hole.ground.fill(0); // a blank picture isn't proof of level ground
+  assert.throws(() => findHollow({ ...hole, column: 100, row: 100 }));
+});
+
+test("water rises with rain, holds while it rains and falls once it's dry", () => {
+  const model = waterModel(TYPICAL_HOLLOW, DEFAULT_FLOOD);
+  assert.equal(model.over(model.pour(model.empty, 0.3)), true);
+  assert.equal(model.over(model.pour(model.empty, 0.29)), false);
+  let water = model.pour(model.empty, 5);
+  near(model.level(water), model.top);
+  let hours = 0;
+  for (; model.over(water); hours++) water = model.drain(water);
+  near(hours, DEFAULT_FLOOD.clearDays * 24, 1.5);
+  const deep = model.pour(model.empty, 1);
+  assert.equal(model.drain(deep, 0.02), deep);
+  for (let i = 0; i < 200; i++) water = model.drain(water);
+  assert.equal(water.volume, 0);
+  // Drizzle that only wets the ground never adds up to a flood.
+  for (let i = 0; i < 300; i++) water = model.drain(model.pour(water, 0.004));
+  assert.equal(water.volume, 0);
 });
 
 // ---- Forecast and alerts ---------------------------------------------------

@@ -1,20 +1,40 @@
 // The flood estimate. Everything here is a pure function with no network or
 // file access, so each failure case can be tested on its own.
 //
+// It runs the last two weeks of rain, then the forecast, through the low spot
+// the road sits in (see landscape.js) and asks when the water is over the road.
+//
 // The rule that shapes all of it: missing data can only hide rain. A partial
-// total can still be high enough for "watch" or "likely", but "unlikely" is
-// only returned once every check has passed.
+// record can still be enough for "watch" or "likely", but "unlikely" is only
+// returned once every check has passed.
+
+import { LINGER, TYPICAL_HOLLOW, waterModel } from "./landscape.js";
 
 const MINUTE = 60 * 1000;
 export const HOUR = 60 * MINUTE;
 
-export const DEFAULT_LEVELS = { rain12: 0.85, rain3: 0.6 };
-// "Watch the road" starts at this share of either level.
-export const WATCH_SHARE = 0.7;
-// Also "Watch the road" when the forecast reaches flood level this soon.
+// Inches of rain that first put water on the road when the low spot is empty,
+// and how many days the deepest flood takes to drain off it.
+export const DEFAULT_FLOOD = { rain: 0.3, clearDays: 2 };
+// Long enough for any flood to be gone at the slowest rate allowed.
+export const HISTORY_HOURS = 14 * 24;
+// "Watch the road" is where it would flood if the gauge caught only this share
+// of the rain that fell there. Gauges a few miles apart often differ by more.
+const WATCH_SHARE = 0.7;
+// When in doubt, the last shallow water takes nearly all of the time to clear.
+const SLOW_LINGER = 0.9;
+// A missing hour might have been a cloudburst, so assume this many inches, or
+// twice the rain that floods the road. After 12 hours it's let go if nothing
+// around it points to rain; one lost reading in summer shouldn't cost two days.
+const CLOUDBURST_IN = 2;
+const QUIET_GAP_MS = 12 * HOUR;
+const DRY = 0.01;
+// Also "Watch the road" when that point is forecast this soon.
 const WATCH_AHEAD_MS = 12 * HOUR;
 const HORIZON_MS = 48 * HOUR;
-const CHART_BACK_HOURS = 24;
+const CHART_BACK_HOURS = 48;
+// Past forecasts are kept for as long as a missing hour could matter.
+const LOG_MS = HISTORY_HOURS * HOUR;
 
 const GAUGE_MAX_AGE_MS = 2 * HOUR;
 // An hourly report this late counts as a missing hour.
@@ -31,9 +51,6 @@ const SUSPECT_DRY = 0.02;
 const EARLY_MS = 10 * MINUTE;
 const CLOCK_SLACK_MS = 5 * MINUTE;
 
-const EPSILON = 1e-6; // 0.85 added up from hundredths can come out as 0.8499…
-export const reaches = (rain, level) => rain >= level - EPSILON;
-
 export const REASONS = {
   setup: "No location is set yet.",
   settings: "The saved flood settings couldn't be read.",
@@ -46,6 +63,7 @@ export const REASONS = {
   "gauge-suspect": "The gauge reads dry, but heavy rain was forecast. It may have failed.",
   "hours-missing": "Some hourly rain readings are missing.",
   "no-forecast": "The rain forecast isn't available.",
+  reports: "The saved road reports couldn't be read. Report the road again.",
 };
 
 const GAUGE_REASONS = new Set(["clock", "not-updating", "no-gauge", "gauge-old", "gauge-suspect"]);
@@ -60,6 +78,8 @@ export const STATUS_LABELS = {
 // Reports close a few minutes before the hour; "around 5 AM" is as exact as
 // the estimate gets.
 export const nearestHour = (t) => new Date(Math.round(t / HOUR) * HOUR);
+// For when water should be gone, where too early is the wrong way to be wrong.
+export const nextHour = (t) => new Date(Math.ceil(t / HOUR) * HOUR);
 
 // ---- Reading the sources ---------------------------------------------------
 
@@ -194,15 +214,22 @@ export function hourlyRain(rows, now) {
   const hours = new Map();
   for (const r of usable) {
     const end = endOf(r.t);
-    const hour = hours.get(end) ?? { rain: 0, complete: false };
+    const hour = hours.get(end) ?? { rain: 0, complete: false, readings: [] };
     hour.rain = Math.max(hour.rain, r.rain);
     hour.complete ||= closes(r);
+    hour.readings.push(r);
     hours.set(end, hour);
   }
   const last = usable.at(-1)?.t ?? null;
   if (last == null) return { hours, last, end: null, soFar: null };
   // `end` closes the newest finished hour; `soFar` is rain since then.
   const newest = endOf(last);
+  // An hourly report that came in without its rain ends an hour too, but leaves
+  // it incomplete. It isn't late, it's lost.
+  const blank = past.findLast((r) => r.rain == null && closes(r));
+  if (blank && endOf(blank.t) > newest - (hours.get(newest).complete ? 0 : 1)) {
+    return { hours, last, end: endOf(blank.t), soFar: null };
+  }
   return hours.get(newest).complete
     ? { hours, last, end: newest, soFar: null }
     : { hours, last, end: newest - HOUR, soFar: hours.get(newest).rain };
@@ -214,11 +241,26 @@ const sum = (values) => values.reduce((a, b) => a + b, 0);
 
 /**
  * rows: gauge reports; forecast: { issuedAt, fetchedAt, blocks } or null;
- * forecastLog: { [hour start]: inches } as forecast before each hour began.
+ * forecastLog: { [hour start]: inches } as forecast before each hour began;
+ * hollow: the land around the road; seen: [{ at, kind }], reports from people.
  */
-export function estimate({ rows, forecast, forecastLog = {}, levels, now, checkedAt, clockWrong = false }) {
-  const { hours, last, end, soFar } = hourlyRain(rows ?? [], now);
-  const validLevels = [levels?.rain12, levels?.rain3].every((v) => Number.isFinite(v) && v > 0);
+export function estimate({
+  rows,
+  forecast,
+  forecastLog = {},
+  flood,
+  hollow,
+  seen = [],
+  now,
+  checkedAt,
+  clockWrong = false,
+}) {
+  const { hours, last, end: closed, soFar } = hourlyRain(rows ?? [], now);
+  const silent = last == null || now - last > GAUGE_MAX_AGE_MS;
+  // With no gauge to go by, keep counting hours up to now, all of them missing.
+  const end = silent ? (closed ?? 0) + Math.floor((now - (closed ?? 0)) / HOUR) * HOUR : closed;
+  const partial = silent ? null : soFar;
+  const validFlood = [flood?.rain, flood?.clearDays].every((v) => Number.isFinite(v) && v > 0);
 
   const usableForecast =
     forecast &&
@@ -230,14 +272,21 @@ export function estimate({ rows, forecast, forecastLog = {}, levels, now, checke
   const result = {
     status: "unknown",
     reason: null,
+    // For "watch", what it rests on: "draining", "margin" or "forecast".
+    because: null,
     gaugeAt: last,
     rain12: null,
-    rain3: null,
     hoursReported: 0,
+    // Feet from the road surface (minus is below it), and how far up from the
+    // bottom of the low spot, where 1 is the road. Both are rounded: together
+    // with the public elevation map, exact ones could give the location away.
+    level: null,
+    fill: null,
     reachedNow: false,
     reachesAt: null,
     orEarlier: false,
-    peak: null,
+    mayReachAt: null,
+    clearsAt: null,
     forecastUntil: null,
     chart: [],
     // How long the browser may keep showing this result.
@@ -246,90 +295,219 @@ export function estimate({ rows, forecast, forecastLog = {}, levels, now, checke
       Math.min(checkedAt + CHECK_MAX_AGE_MS, last == null ? Infinity : last + GAUGE_MAX_AGE_MS) - now,
     ),
   };
-  // When the gauge itself is in doubt, its totals are left blank rather than
-  // shown as a reassuringly low number, and the chart doesn't build on them.
+  // Without a gauge to trust, its numbers are left blank rather than shown as
+  // reassuringly low, and the chart doesn't build on them.
+  const blankGauge = (reason) => ({
+    rain12: null,
+    level: null,
+    fill: null,
+    orEarlier: result.reachesAt != null,
+    chart: result.chart.map((c) => ({ ...c, measured: reason === "gauge-old" ? c.measured : null, forecast: null })),
+  });
   const unknown = (reason) => ({
     ...result,
     status: "unknown",
     reason,
-    ...(GAUGE_REASONS.has(reason) && {
-      rain12: null,
-      rain3: null,
-      orEarlier: result.reachesAt != null,
-      chart: result.chart.map((c) => ({ ...c, measured: reason === "gauge-old" ? c.measured : null, forecast: null })),
-    }),
+    clearsAt: null,
+    ...(reason === "hours-missing" && { level: null, fill: null }),
+    ...(GAUGE_REASONS.has(reason) && blankGauge(reason)),
   });
 
-  if (!validLevels) return unknown("settings");
-  if (last == null) return unknown(clockWrong ? "clock" : "no-gauge");
+  if (!validFlood) return unknown("settings");
 
-  // ---- Measured so far ----
-  const hourAt = (e) => hours.get(e);
-  const rainAt = (e) => hourAt(e)?.rain ?? 0;
-  const window = Array.from({ length: 12 }, (_, i) => rainAt(end - (11 - i) * HOUR));
-  const recent = soFar == null ? window : [...window, soFar];
+  // ---- Rain, hour by hour ----
+  const rainAt = (e) => hours.get(e)?.rain ?? 0;
+  const isMissing = (e) => !hours.get(e)?.complete;
+  const first = end - (HISTORY_HOURS - 1) * HOUR;
+  const twelve = Array.from({ length: 12 }, (_, i) => end - (11 - i) * HOUR);
+  const recent = [...twelve.map(rainAt), ...(partial == null ? [] : [partial])];
   // With an hour in progress, compare the 12 finished hours with the 11 newest
   // plus what has fallen since, so the window never spans more than 12 hours.
   result.rain12 = Math.max(sum(recent.slice(0, 12)), sum(recent.slice(-12)));
-  result.rain3 = Math.max(...recent.slice(2).map((_, i) => sum(recent.slice(i, i + 3))));
-  result.hoursReported = window.filter((_, i) => hourAt(end - i * HOUR)?.complete).length;
-  result.reachedNow = reaches(result.rain12, levels.rain12);
+  result.hoursReported = twelve.filter((e) => !isMissing(e)).length;
 
-  // ---- Step forward hour by hour ----
+  // Missing hours that could have held rain.
+  const inDoubt = new Set();
+  for (let e = first; e <= end; e += HOUR) {
+    if (!isMissing(e)) continue;
+    let before = e;
+    let after = e;
+    while (before >= first && isMissing(before)) before -= HOUR;
+    while (after <= end && isMissing(after)) after += HOUR;
+    // What was forecast for the three hours either side of it, too.
+    const forecastRain = [-3, -2, -1, 0, 1, 2, 3].map((i) => forecastLog[Math.round((e - HOUR) / HOUR + i) * HOUR]);
+    const quiet =
+      before >= first &&
+      after <= end &&
+      [rainAt(before), rainAt(e), rainAt(after), ...forecastRain].every((r) => r < DRY);
+    if (!quiet || now - e < QUIET_GAP_MS) inDoubt.add(e);
+  }
+
   // Forecast rain starts exactly where the last report stopped, so nothing is
   // counted twice or skipped.
-  const ahead = new Map();
+  const ahead = [];
   if (usableForecast) {
     for (let e = end + HOUR; e <= now + HORIZON_MS + HOUR; e += HOUR) {
-      const inProgress = e === end + HOUR && soFar != null;
-      const rain = rainBetween(usableForecast.blocks, inProgress ? last : e - HOUR, e);
+      const from = e === end + HOUR && partial != null ? last : e - HOUR;
+      const rain = rainBetween(usableForecast.blocks, from, e);
       if (rain == null) break;
-      ahead.set(e, rain + (inProgress ? soFar : 0));
+      ahead.push({ e, rain });
       result.forecastUntil = Math.min(e, now + HORIZON_MS);
     }
   }
-  const totalAt = (e) => {
-    const parts = Array.from({ length: 12 }, (_, i) => e - i * HOUR);
-    return {
-      rain: sum(parts.map((p) => ahead.get(p) ?? rainAt(p))),
-      complete: parts.every((p) => ahead.has(p) || hourAt(p)?.complete),
+
+  // ---- Follow the water ----
+  const reports = seen.filter((r) => r.at <= now + CLOCK_SLACK_MS).sort((a, b) => a.at - b.at);
+  const run = ({ scale = 1, doubt = 0, startFull = false, careful = false }) => {
+    const model = waterModel(hollow ?? TYPICAL_HOLLOW, flood, careful ? SLOW_LINGER : LINGER);
+    // How much of an hour's rain had fallen by `t`, which decides what "Clear"
+    // covers. Goes by the gauge, then by the clock; when being careful, only
+    // rain the gauge had already reported counts.
+    const fallenBy = (t, from, to, total, readings) => {
+      const reading = readings.findLast((r) => r.t <= t) ?? { t: from, rain: 0 };
+      const rest = careful || to <= reading.t ? 0 : Math.min(1, (t - reading.t) / (to - reading.t));
+      return reading.rain + Math.max(0, total - reading.rain) * rest;
     };
-  };
-  for (const e of ahead.keys()) {
-    const { rain, complete } = totalAt(e);
-    if (!result.peak || rain > result.peak.rain) result.peak = { at: e, rain };
-    if (!result.reachedNow && !result.reachesAt && e <= now + HORIZON_MS && reaches(rain, levels.rain12)) {
-      result.reachesAt = Math.max(e, now);
-      result.orEarlier = !complete;
+    const rainHour = (water, { from, to, until = to, total, readings = [] }) => {
+      let poured = 0;
+      for (const r of reports) {
+        if (r.at <= from || r.at > until) continue;
+        const fallen = Math.min(total, Math.max(poured, fallenBy(r.at, from, to, total, readings)));
+        water = model.see(model.pour(water, (fallen - poured) * scale), r.kind, careful ? 1 : undefined);
+        poured = fallen;
+      }
+      return model.pour(water, (total - poured) * scale);
+    };
+
+    const at = new Map();
+    let water = startFull ? model.full : model.empty;
+    for (let e = first; e <= end; e += HOUR) {
+      const total = inDoubt.has(e) ? Math.max(rainAt(e), doubt) : rainAt(e);
+      water = rainHour(water, { from: e - HOUR, to: e, total, readings: hours.get(e)?.readings });
+      water = model.drain(water, total * scale);
+      at.set(e, water);
     }
+    const readings = partial == null ? [] : hours.get(end + HOUR)?.readings;
+    water = rainHour(water, { from: end, to: last ?? end, until: Infinity, total: partial ?? 0, readings });
+    const current = water;
+    at.set(end, current); // where things stand now, with any report counted
+    for (const { e, rain } of ahead) {
+      water = model.drain(model.pour(water, rain * scale), rain * scale);
+      at.set(e, water);
+    }
+    const over = (e) => model.over(at.get(e));
+    const firstOver = ahead.find(({ e }) => e <= now + HORIZON_MS && over(e))?.e ?? null;
+    return { model, at, current, over, overNow: over(end), firstOver };
+  };
+  const base = run({});
+  // The same, had more rain fallen at the road than at the gauge and the water
+  // been slow to go.
+  const wetter = run({ scale: 1 / WATCH_SHARE, careful: true });
+  // The same, had there been a cloudburst in each hour in doubt, and had the low
+  // spot been full before the record starts.
+  const worst = run({ doubt: Math.max(CLOUDBURST_IN, 2 * flood.rain), startFull: true, careful: true });
+
+  const { model } = base;
+  const fillAt = (e) => {
+    const share = Math.round((100 * (model.level(base.at.get(e)) - model.bottom)) / -model.bottom) / 100;
+    return base.over(e) ? Math.max(1, share) : Math.min(0.99, share);
+  };
+  // False where a missing reading could have put water over the road unseen.
+  const certain = (e) => base.over(e) || !inDoubt.size || !worst.over(e);
+  if (certain(end)) {
+    result.level = Math.round(model.level(base.current) * 10) / 10;
+    result.fill = fillAt(end);
+  }
+  result.reachedNow = base.overNow;
+  if (!base.overNow && base.firstOver) {
+    result.reachesAt = Math.max(base.firstOver, now);
+    result.orEarlier = inDoubt.size > 0 && (worst.overNow || worst.firstOver < base.firstOver);
+  }
+  if (!wetter.overNow && wetter.firstOver) result.mayReachAt = Math.max(wetter.firstOver, now);
+  if (wetter.overNow && result.forecastUntil >= now + HORIZON_MS - HOUR) {
+    // Clear only once it stays clear; more rain can bring the water back.
+    const runs = inDoubt.size ? [base, wetter, worst] : [base, wetter];
+    const lastOver = ahead.findLast(({ e }) => runs.some((r) => r.over(e)))?.e ?? end;
+    const clear = ahead.find(({ e }) => e > lastOver)?.e;
+    if (clear) result.clearsAt = Math.max(clear, now);
   }
 
-  // Null rather than a low number wherever a reading is missing, so the chart
-  // shows a gap instead of a dip.
-  for (let e = end - CHART_BACK_HOURS * HOUR; e <= Math.max(end, ...ahead.keys()); e += HOUR) {
-    const { rain, complete } = totalAt(e);
-    result.chart.push({
-      t: e,
-      measured: e <= end && complete ? rain : null,
-      forecast: e >= end && ahead.size && complete ? rain : null,
-    });
+  // ---- Chart ----
+  // A gap rather than a low number wherever a missing reading could matter.
+  const point = (e) => (certain(e) ? fillAt(e) : null);
+  for (let e = end - CHART_BACK_HOURS * HOUR; e <= end; e += HOUR) {
+    result.chart.push({ t: e, measured: point(e), forecast: e === end && ahead.length ? point(e) : null });
   }
+  for (const { e } of ahead) result.chart.push({ t: e, measured: null, forecast: point(e) });
 
   // ---- Status: "unlikely" is only reached once everything checks out ----
   if (clockWrong) return unknown("clock");
-  if (!(now - checkedAt <= CHECK_MAX_AGE_MS)) return unknown("not-updating");
-  if (now - last > GAUGE_MAX_AGE_MS) return unknown("gauge-old");
+  const gaugeDown = !(now - checkedAt <= CHECK_MAX_AGE_MS)
+    ? "not-updating"
+    : last == null
+      ? "no-gauge"
+      : silent
+        ? "gauge-old"
+        : null;
+  if (gaugeDown) {
+    // Someone saw water that can't have drained yet, gauge or no gauge.
+    if (base.overNow && reports.at(-1)?.kind === "water") {
+      return { ...result, ...blankGauge(gaugeDown), status: "likely", reason: gaugeDown, clearsAt: null };
+    }
+    return unknown(gaugeDown);
+  }
 
   // Rain already measured stands, whatever is missing around it.
-  if (result.reachedNow && reaches(result.rain3, levels.rain3)) return { ...result, status: "likely" };
-  if (reaches(result.rain12, levels.rain12 * WATCH_SHARE) || reaches(result.rain3, levels.rain3 * WATCH_SHARE)) {
-    return { ...result, status: "watch" };
+  if (base.overNow) return { ...result, status: "likely" };
+  if (wetter.overNow) {
+    let wasOver = end;
+    while (wasOver >= first && !base.over(wasOver)) wasOver -= HOUR;
+    const recentFlood = wasOver >= first && now - wasOver <= (flood.clearDays * 24 + 1) * HOUR;
+    const cleared = reports.some((r) => r.kind === "clear" && r.at > wasOver);
+    return { ...result, status: "watch", because: recentFlood && !cleared ? "draining" : "margin" };
   }
-  if (gaugeSuspect(hours, end, soFar, forecastLog)) return unknown("gauge-suspect");
-  if (result.reachesAt && result.reachesAt <= now + WATCH_AHEAD_MS) return { ...result, status: "watch" };
-  if (result.hoursReported < 12 || now - end > HOURLY_LATE_MS) return unknown("hours-missing");
+  if (gaugeSuspect(hours, end, partial, forecastLog)) return unknown("gauge-suspect");
+  if (wetter.firstOver && wetter.firstOver <= now + WATCH_AHEAD_MS) {
+    return { ...result, status: "watch", because: "forecast" };
+  }
+  const worstSoon = worst.overNow || (worst.firstOver && worst.firstOver <= now + WATCH_AHEAD_MS);
+  if ((inDoubt.size && worstSoon) || now - end > HOURLY_LATE_MS) return unknown("hours-missing");
+  // Two weeks wasn't long enough to be sure an earlier flood has gone.
+  if (worst.overNow) return { ...result, status: "watch", because: "margin" };
   if (!(result.forecastUntil >= now + WATCH_AHEAD_MS)) return unknown("no-forecast");
   return { ...result, status: "unlikely" };
+}
+
+// When the road might flood or clear, in one line, for the tile and the phone
+// alerts. `at` turns a time into text. It only says "not forecast" when the
+// forecast is there to back that up.
+export function outlook(result, now, at) {
+  const { status, reason, because, reachesAt, mayReachAt, clearsAt, forecastUntil, orEarlier, offline } = result;
+  const twoDays = forecastUntil - now > 46 * HOUR;
+  const until = clearsAt && at(nextHour(clearsAt));
+  const reaches = reachesAt && at(nearestHour(reachesAt));
+  if (status === "likely") {
+    if (reason) return "Water was reported and may still be there";
+    if (until) return `Water may stay until about ${until}`;
+    return twoDays ? "Water may stay for two days or more" : "Water is probably on the road";
+  }
+  if (because === "draining" && status === "watch") {
+    if (reaches) return `Water may still be there, with more around ${reaches}`;
+    return `Water may still be there${until ? ` until about ${until}` : ""}`;
+  }
+  if (reachesAt) {
+    // Without the server, the last prediction can be long past.
+    if (offline && reachesAt < now) return "Water may have reached the road since";
+    if (reachesAt - now < HOUR) return "Water could reach the road within the hour";
+    return `Water could reach the road around ${reaches}${orEarlier ? " or earlier" : ""}`;
+  }
+  if (status === "unknown" || !status) return null;
+  if (because === "margin") return "A little more rain than the gauge measured would flood it";
+  if (mayReachAt) return `Could flood around ${at(nearestHour(mayReachAt))} if it rains more than forecast`;
+  if (!forecastUntil) return null;
+  return twoDays
+    ? "Not forecast to flood in the next 48 hours"
+    : `Not forecast to flood through ${at(nearestHour(forecastUntil))}`;
 }
 
 // Dry for the last 6 or 12 hours while the forecast had called for heavy rain.
@@ -346,7 +524,7 @@ function gaugeSuspect(hours, end, soFar, forecastLog) {
 // above. The service only reports the present and future.
 export function updateForecastLog(log, blocks, now) {
   const next = {};
-  for (const [hour, rain] of Object.entries(log ?? {})) if (Number(hour) > now - 36 * HOUR) next[hour] = rain;
+  for (const [hour, rain] of Object.entries(log ?? {})) if (Number(hour) > now - LOG_MS) next[hour] = rain;
   const thisHour = Math.floor(now / HOUR) * HOUR;
   for (let h = thisHour - 12 * HOUR; h <= thisHour + 48 * HOUR; h += HOUR) {
     if (h <= now && next[h] != null) continue;
