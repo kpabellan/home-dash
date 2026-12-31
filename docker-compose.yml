@@ -9,4 +9,5 @@ services:
     volumes:
       - ./sounds:/app/data/sounds
       - ./data/flood:/app/data/flood
+      - ./data/dashboard:/app/data/dashboard
     restart: unless-stopped

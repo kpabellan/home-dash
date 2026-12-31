@@ -23,19 +23,12 @@ import SettingsPanel from "./SettingsPanel";
 import WidgetLibrary from "./WidgetLibrary";
 import TileConfigModal from "./TileConfigModal";
 import CommandPalette from "./CommandPalette";
+import SharePrompt from "./SharePrompt";
 import { SoundContext, SoundPrompt, useSoundEngine } from "./SoundEngine";
 import { WIDGETS } from "./widgets/registry";
 import { Button, IconButton, cx } from "./ui";
-import {
-  defaultState,
-  defaultTiles,
-  hydrate,
-  loadState,
-  loadUpload,
-  saveState,
-  saveUpload,
-  tile as makeTile,
-} from "@/lib/store";
+import { clearUpload, defaultState, defaultTiles, hydrate, loadUpload, tile as makeTile } from "@/lib/store";
+import { hasImage, imageUrl, uploadImage, useSharedLayout } from "@/lib/useSharedLayout";
 import { uid } from "@/lib/format";
 
 function contrastText(hex) {
@@ -56,9 +49,8 @@ function Providers({ ctx, sound, children }) {
   );
 }
 
-export default function Dashboard({ services, proxmox = false }) {
-  const [state, setState] = useState(null);
-  const [upload, setUploadState] = useState(null);
+export default function Dashboard({ services, proxmox = false, layout }) {
+  const { state, setState, sharing } = useSharedLayout(services, layout);
   const [editMode, setEditMode] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState("appearance");
@@ -68,18 +60,6 @@ export default function Dashboard({ services, proxmox = false }) {
   const [renaming, setRenaming] = useState(null);
   const [toasts, setToasts] = useState([]);
   const [scrollTo, setScrollTo] = useState(null);
-
-  // ---- Load & persist ----------------------------------------------------
-  useEffect(() => {
-    setState(loadState(services));
-    setUploadState(loadUpload());
-  }, [services]);
-
-  useEffect(() => {
-    if (!state) return;
-    const t = setTimeout(() => saveState(state), 250);
-    return () => clearTimeout(t);
-  }, [state]);
 
   // ---- Theme -------------------------------------------------------------
   const appearance = state?.settings.appearance;
@@ -110,24 +90,36 @@ export default function Dashboard({ services, proxmox = false }) {
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), action ? 6000 : 3500);
   }, []);
 
-  // ---- Mutations ---------------------------------------------------------
-  const update = useCallback((section, patch) => {
-    setState((s) => ({ ...s, settings: { ...s.settings, [section]: { ...s.settings[section], ...patch } } }));
-  }, []);
+  // Changes stay in this browser until the server has them, so nothing is lost.
+  const saveFailed = sharing.unsaved && sharing.error;
+  useEffect(() => {
+    if (saveFailed) toast(`${saveFailed} Your changes are kept on this device for now.`);
+  }, [saveFailed, toast]);
 
-  const setTiles = useCallback((fn) => {
-    setState((s) => {
-      let changed = false;
-      const boards = s.boards.map((b) => {
-        if (b.id !== s.activeBoard) return b;
-        const tiles = fn(b.tiles);
-        if (tiles === b.tiles) return b;
-        changed = true;
-        return { ...b, tiles };
+  // ---- Mutations ---------------------------------------------------------
+  const update = useCallback(
+    (section, patch) => {
+      setState((s) => ({ ...s, settings: { ...s.settings, [section]: { ...s.settings[section], ...patch } } }));
+    },
+    [setState],
+  );
+
+  const setTiles = useCallback(
+    (fn) => {
+      setState((s) => {
+        let changed = false;
+        const boards = s.boards.map((b) => {
+          if (b.id !== s.activeBoard) return b;
+          const tiles = fn(b.tiles);
+          if (tiles === b.tiles) return b;
+          changed = true;
+          return { ...b, tiles };
+        });
+        return changed ? { ...s, boards } : s;
       });
-      return changed ? { ...s, boards } : s;
-    });
-  }, []);
+    },
+    [setState],
+  );
 
   const moveTile = useCallback(
     (dragId, overId) =>
@@ -168,6 +160,8 @@ export default function Dashboard({ services, proxmox = false }) {
         label: "Undo",
         run: () =>
           setTiles((all) => {
+            // It's already back if another device was changing it.
+            if (all.some((t) => t.id === id)) return all;
             const next = [...all];
             next.splice(Math.min(index, next.length), 0, removed);
             return next;
@@ -189,15 +183,18 @@ export default function Dashboard({ services, proxmox = false }) {
     [setTiles],
   );
 
-  const updateTileConfig = useCallback((id, patch) => {
-    setState((s) => ({
-      ...s,
-      boards: s.boards.map((b) => ({
-        ...b,
-        tiles: b.tiles.map((t) => (t.id === id ? { ...t, config: { ...t.config, ...patch } } : t)),
-      })),
-    }));
-  }, []);
+  const updateTileConfig = useCallback(
+    (id, patch) => {
+      setState((s) => ({
+        ...s,
+        boards: s.boards.map((b) => ({
+          ...b,
+          tiles: b.tiles.map((t) => (t.id === id ? { ...t, config: { ...t.config, ...patch } } : t)),
+        })),
+      }));
+    },
+    [setState],
+  );
 
   useEffect(() => {
     if (!scrollTo) return;
@@ -211,9 +208,9 @@ export default function Dashboard({ services, proxmox = false }) {
   }, [scrollTo, state]);
 
   // ---- Boards ------------------------------------------------------------
-  const switchBoard = useCallback((id) => setState((s) => ({ ...s, activeBoard: id })), []);
+  const switchBoard = useCallback((id) => setState((s) => ({ ...s, activeBoard: id })), [setState]);
 
-  const addBoard = () => {
+  const addBoard = useCallback(() => {
     const id = uid();
     setState((s) => ({
       ...s,
@@ -222,7 +219,7 @@ export default function Dashboard({ services, proxmox = false }) {
     }));
     setEditMode(true);
     setRenaming(id);
-  };
+  }, [setState]);
 
   const renameBoard = (id, name) => {
     setState((s) => ({ ...s, boards: s.boards.map((b) => (b.id === id ? { ...b, name: name.trim() || b.name } : b)) }));
@@ -262,9 +259,28 @@ export default function Dashboard({ services, proxmox = false }) {
     ];
     setState((s) => ({ ...s, boards: [...s.boards, { id, name, tiles }], activeBoard: id }));
     toast(`Created the “${name}” board`);
-  }, [toast]);
+  }, [setState, toast]);
 
   // ---- Data --------------------------------------------------------------
+  const { status } = sharing;
+  const image = state?.settings.appearance.background.image ?? null;
+
+  // Until this device shares its layout, its image may still be in the browser.
+  const [oldImage, setOldImage] = useState(null);
+  useEffect(() => setOldImage(loadUpload()), []);
+  const forgetOldImage = () => {
+    clearUpload();
+    setOldImage(null);
+  };
+  const alone = status !== "shared" && status !== "sharing";
+  const upload = image ? imageUrl(image) : alone ? oldImage : null;
+
+  const wasSharing = useRef(false);
+  useEffect(() => {
+    if (wasSharing.current && status === "shared") toast("This layout is now on every device");
+    wasSharing.current = status === "sharing";
+  }, [status, toast]);
+
   const resetLayout = () => {
     if (!window.confirm("Reset this board to its default layout?")) return;
     const first = state.boards[0].id === state.activeBoard;
@@ -273,10 +289,12 @@ export default function Dashboard({ services, proxmox = false }) {
   };
 
   const resetAll = () => {
-    if (!window.confirm("Reset all boards, settings and backgrounds to defaults?")) return;
-    setState(defaultState(services));
-    saveUpload(null);
-    setUploadState(null);
+    const where = alone ? "" : " on every device";
+    if (!window.confirm(`Reset all boards, settings and backgrounds to defaults${where}?`)) return;
+    const next = defaultState(services);
+    next.settings.sounds.schedulesHere = state.settings.sounds.schedulesHere;
+    setState(next);
+    forgetOldImage();
     setSettingsOpen(false);
     toast("Everything was reset");
   };
@@ -296,19 +314,38 @@ export default function Dashboard({ services, proxmox = false }) {
     try {
       const raw = JSON.parse(await file.text());
       if (!Array.isArray(raw.boards)) throw new Error("bad file");
-      setState(hydrate(raw, services));
-      toast("Settings imported");
+      const imported = hydrate(raw, services);
+      const { sounds, appearance } = imported.settings;
+      const { background } = appearance;
+      // Older files don't name their image, and a named one may be gone by now.
+      const found = background.image && (await hasImage(background.image));
+      imported.settings = {
+        ...imported.settings,
+        // Whether this device plays schedules isn't up to the file.
+        sounds: { ...sounds, schedulesHere: state.settings.sounds.schedulesHere },
+        appearance: { ...appearance, background: { ...background, image: found ? background.image : image } },
+      };
+      setState(imported);
+      toast(alone ? "Settings imported" : "Settings imported on every device");
     } catch {
       toast("That file isn't a Home Dash export.");
     }
   };
 
-  const setUpload = (dataUrl) => {
+  const setBackground = (patch) =>
+    setState((s) => {
+      const { appearance } = s.settings;
+      const background = { ...appearance.background, ...patch };
+      return { ...s, settings: { ...s.settings, appearance: { ...appearance, background } } };
+    });
+
+  // null removes the image.
+  const setUpload = async (blob) => {
     try {
-      saveUpload(dataUrl);
-      setUploadState(dataUrl);
-    } catch {
-      toast("Image is too large to store — try a smaller one.");
+      setBackground(blob ? { kind: "upload", image: await uploadImage(blob) } : { kind: "preset", image: null });
+      forgetOldImage();
+    } catch (e) {
+      toast(e.message);
     }
   };
 
@@ -320,7 +357,15 @@ export default function Dashboard({ services, proxmox = false }) {
   }, []);
 
   // ---- Keyboard ----------------------------------------------------------
-  const overlayOpen = settingsOpen || libraryOpen || paletteOpen || !!configId;
+  const board = state && (state.boards.find((b) => b.id === state.activeBoard) ?? state.boards[0]);
+  const configTile = configId ? board?.tiles.find((t) => t.id === configId) : null;
+  // Another device can remove the tile whose settings are open here.
+  const configGone = configId && !configTile;
+  useEffect(() => {
+    if (configGone) setConfigId(null);
+  }, [configGone]);
+
+  const overlayOpen = settingsOpen || libraryOpen || paletteOpen || !!configTile;
   useEffect(() => {
     const onKey = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -389,13 +434,11 @@ export default function Dashboard({ services, proxmox = false }) {
         run: sound.toggle,
       },
     ];
-  }, [state, editMode, openSettings, update, addProxmoxBoard, sound]);
+  }, [state, editMode, openSettings, update, addBoard, addProxmoxBoard, sound]);
 
   if (!state || !ctx) return null;
 
   const { settings } = state;
-  const board = state.boards.find((b) => b.id === state.activeBoard) ?? state.boards[0];
-  const configTile = configId ? board.tiles.find((t) => t.id === configId) : null;
   const showTabs = state.boards.length > 1 || editMode;
 
   return (
@@ -420,7 +463,12 @@ export default function Dashboard({ services, proxmox = false }) {
                       key={b.id}
                       autoFocus
                       defaultValue={b.name}
-                      onBlur={(e) => renameBoard(b.id, e.target.value)}
+                      onFocus={(e) => (e.target.dataset.before = e.target.value)}
+                      onBlur={(e) => {
+                        // Left as it was, it may have been renamed on another device.
+                        if (e.target.value === e.target.dataset.before) setRenaming(null);
+                        else renameBoard(b.id, e.target.value);
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") e.currentTarget.blur();
                         if (e.key === "Escape") setRenaming(null);
@@ -576,6 +624,7 @@ export default function Dashboard({ services, proxmox = false }) {
         upload={upload}
         onUpload={setUpload}
         toast={toast}
+        sharing={sharing}
         onExport={exportData}
         onImport={importData}
         onResetLayout={resetLayout}
@@ -610,6 +659,7 @@ export default function Dashboard({ services, proxmox = false }) {
         onBoard={switchBoard}
         settings={settings}
       />
+      <SharePrompt sharing={sharing} onExport={exportData} toast={toast} hidden={editMode} />
       <SoundPrompt />
     </Providers>
   );

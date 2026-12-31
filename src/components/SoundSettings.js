@@ -6,7 +6,7 @@ import { refreshPoll } from "@/lib/usePoll";
 import { formatBytes, uid } from "@/lib/format";
 import { soundUrl, useSoundLibrary } from "./SoundEngine";
 import { TrackList } from "./widgets/sounds";
-import { Button, IconButton, SectionTitle, Select, Toggle, cx, inputClass } from "./ui";
+import { Button, Field, IconButton, SectionTitle, Select, Toggle, cx, inputClass } from "./ui";
 
 const DAYS = ["S", "M", "T", "W", "T", "F", "S"];
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -164,6 +164,21 @@ export default function SoundsTab({ settings, update, toast }) {
 
       <section>
         <SectionTitle>Schedule</SectionTitle>
+        {s.schedules.length > 0 && (
+          <div className="mb-4">
+            <Field
+              label="Play schedules on this device"
+              hint="Each device has its own switch, so they don't all start at once."
+              inline
+            >
+              <Toggle
+                checked={s.schedulesHere}
+                onChange={(schedulesHere) => set({ schedulesHere })}
+                label="Play schedules on this device"
+              />
+            </Field>
+          </div>
+        )}
         <div className="space-y-3">
           {s.schedules.map((sch) => (
             <ScheduleCard
@@ -180,7 +195,7 @@ export default function SoundsTab({ settings, update, toast }) {
           <Plus size={14} /> Add a schedule
         </Button>
         <p className="text-xs text-fg-3 mt-3 leading-relaxed">
-          Schedules run in this browser, so keep the dashboard open in a tab and the device awake. Browsers block sound
+          Schedules play in the browser, so keep the dashboard open in a tab and the device awake. Browsers block sound
           on a page you haven&apos;t clicked since it loaded; when that happens you&apos;ll get a Play button. To skip
           it, allow autoplay for this site in your browser&apos;s site settings.
         </p>

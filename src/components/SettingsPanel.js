@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { ACCENTS, BACKGROUNDS, SEARCH_ENGINES } from "@/lib/store";
 import FloodTab from "./FloodSettings";
+import { ShareChoices } from "./SharePrompt";
 import SoundsTab from "./SoundSettings";
 import { Button, Field, IconButton, SectionTitle, Segmented, Select, Slider, Toggle, cx, inputClass } from "./ui";
 
@@ -104,9 +105,7 @@ function AppearanceTab({ settings, update, upload, onUpload, toast }) {
   const handleFile = async (file) => {
     if (!file) return;
     try {
-      const dataUrl = await compressImage(file);
-      onUpload(dataUrl);
-      setBg({ kind: "upload" });
+      onUpload(await compressImage(file));
     } catch {
       toast("That image couldn't be used — try a smaller file.");
     }
@@ -233,20 +232,19 @@ function AppearanceTab({ settings, update, upload, onUpload, toast }) {
           type="file"
           accept="image/*"
           className="hidden"
-          onChange={(e) => handleFile(e.target.files?.[0])}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            // Cleared so the same image can be picked again after a failed upload.
+            e.target.value = "";
+            handleFile(file);
+          }}
         />
         {a.background.kind === "upload" && (
           <div className="flex gap-2 mt-2">
             <Button className="flex-1" onClick={() => fileRef.current?.click()}>
               <Upload size={14} /> Replace image
             </Button>
-            <Button
-              variant="ghost"
-              onClick={() => {
-                onUpload(null);
-                setBg({ kind: "preset" });
-              }}
-            >
+            <Button variant="ghost" onClick={() => onUpload(null)}>
               Remove
             </Button>
           </div>
@@ -321,7 +319,7 @@ function compressImage(file, maxSize = 2400) {
       canvas.height = Math.round(img.height * scale);
       canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
       URL.revokeObjectURL(src);
-      resolve(canvas.toDataURL("image/jpeg", 0.85));
+      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("bad image"))), "image/jpeg", 0.85);
     };
     img.onerror = () => {
       URL.revokeObjectURL(src);
@@ -619,14 +617,38 @@ function LocationPicker({ location, onChange }) {
 
 // ---- Data ------------------------------------------------------------------
 
-function DataTab({ onExport, onImport, onResetLayout, onResetAll }) {
+function DataTab({ sharing, onExport, onImport, onResetLayout, onResetAll, toast }) {
   const fileRef = useRef(null);
+  const shared = sharing.status === "shared" || sharing.status === "sharing";
   return (
     <>
       <section>
+        <SectionTitle>Every device</SectionTitle>
+        {shared ? (
+          <p className="text-sm text-fg-2">
+            Boards, tiles, notes, settings and your background are saved on the dashboard server, so every device shows
+            the same dashboard. The open board, what&apos;s playing and whether schedules play stay separate on each
+            device.
+          </p>
+        ) : sharing.status === "unknown" ? (
+          <p className="text-sm text-fg-2">Your layout is only on this device until the dashboard server answers.</p>
+        ) : (
+          <ShareChoices sharing={sharing} onExport={onExport} toast={toast} />
+        )}
+        {sharing.error && (
+          <p className="text-xs text-[var(--bad)] mt-3">
+            {sharing.error}
+            {shared &&
+              sharing.unsaved &&
+              " Your changes are kept on this device and will be saved once it works again."}
+          </p>
+        )}
+      </section>
+      <section>
         <SectionTitle>Backup</SectionTitle>
         <p className="text-sm text-fg-2 mb-3">
-          Your layout and settings are saved in this browser. Export them to move to another device.
+          Export a copy of your layout and settings, without the background image. Importing one replaces what you have
+          now{shared && ", on every device"}.
         </p>
         <div className="flex gap-2">
           <Button onClick={onExport}>

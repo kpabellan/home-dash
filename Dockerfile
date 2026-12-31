@@ -35,6 +35,8 @@ COPY --from=builder /app/src/data ./src/data
 RUN mkdir -p data/sounds
 # Flood watch settings and reports; mount a volume here too
 RUN mkdir -p data/flood
+# The layout every device shares; mount a volume here too
+RUN mkdir -p data/dashboard
 
 EXPOSE 3000
 

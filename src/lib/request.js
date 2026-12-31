@@ -15,12 +15,12 @@ export function sameOrigin(request) {
 }
 
 // The JSON object in a request body, or null for anything else.
-export async function readJsonBody(request) {
+export async function readJsonBody(request, maxSize = MAX_BODY) {
   if (!request.headers.get("content-type")?.startsWith("application/json")) return null;
-  if (Number(request.headers.get("content-length")) > MAX_BODY) return null;
+  if (Number(request.headers.get("content-length")) > maxSize) return null;
   try {
     const text = await request.text();
-    const body = text.length <= MAX_BODY ? JSON.parse(text) : null;
+    const body = text.length <= maxSize ? JSON.parse(text) : null;
     return body && typeof body === "object" && !Array.isArray(body) ? body : null;
   } catch {
     return null;

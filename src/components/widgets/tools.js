@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ArrowRight, Search, StickyNote } from "lucide-react";
 import { useDash } from "../DashContext";
 import ServiceIcon from "../ServiceIcon";
+import { moveCaret } from "@/lib/merge";
 import { SEARCH_ENGINES } from "@/lib/store";
 
 export function openUrl(url, newTab) {
@@ -79,16 +80,27 @@ export function SearchWidget({ h, config }) {
 
 export function NotesWidget({ tile, config }) {
   const { updateTileConfig } = useDash();
-  const [text, setText] = useState(config.text ?? "");
-  const timer = useRef(null);
+  const text = config.text ?? "";
+  const area = useRef(null);
+  const last = useRef({ text, from: 0, to: 0 });
 
-  useEffect(() => () => clearTimeout(timer.current), []);
+  // Text from another device puts the cursor at the end, so move it back.
+  useLayoutEffect(() => {
+    const { text: before, from, to } = last.current;
+    if (before === text) return;
+    last.current = { text, from: moveCaret(before, text, from), to: moveCaret(before, text, to) };
+    if (document.activeElement === area.current) {
+      area.current.setSelectionRange(last.current.from, last.current.to);
+    }
+  }, [text]);
 
+  const onSelect = (e) => {
+    const { value, selectionStart: from, selectionEnd: to } = e.target;
+    last.current = { text: value, from, to };
+  };
   const onChange = (e) => {
-    const value = e.target.value;
-    setText(value);
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => updateTileConfig(tile.id, { text: value }), 400);
+    onSelect(e);
+    updateTileConfig(tile.id, { text: e.target.value });
   };
 
   return (
@@ -98,8 +110,10 @@ export function NotesWidget({ tile, config }) {
         {config.title || "Notes"}
       </div>
       <textarea
+        ref={area}
         value={text}
         onChange={onChange}
+        onSelect={onSelect}
         placeholder="Jot something down…"
         spellCheck={false}
         className="flex-1 min-h-0 w-full resize-none bg-transparent text-sm leading-relaxed text-fg placeholder:text-fg-3 outline-none no-scrollbar"

@@ -15,7 +15,21 @@ A dashboard for self-hosted home services.
 - **Personalisation** – dark / light / auto theme, accent colour, background presets (including an animated aurora), solid colours, image URLs or your own uploaded image, plus dim/blur, tile opacity, glass blur, corner radius and grid density.
 - **Command palette** – press <kbd>Ctrl</kbd>+<kbd>K</kbd> or <kbd>/</kbd> to jump to a service, run an action or search the web.
 
-Layout and settings are stored in your browser. Use **Settings → Data** to export them and import them on another device. Flood watch settings are the exception: they're kept on the server and shared by every device.
+## Same dashboard on every device
+
+Boards, tiles, notes, settings and your background image are saved on the server, so every device that opens the dashboard shows the same one. A change on one device appears on the others within a few seconds. Changes made on two devices at once are combined; if both changed the same thing, the last one saved wins, and notes keep both versions.
+
+These stay separate on each device:
+
+- which board is open
+- the sounds in the player and their volumes
+- whether [schedules](#schedules) play
+
+**First time:** a device that already has its own layout asks before anything is replaced. Open the dashboard on the device whose layout you want to keep and choose **Use this one on every device**. Then choose **Use the shared layout** on the others. The same choices are in **Settings → Data**.
+
+If the server can't be reached, open dashboards keep working, and changes are kept in the browser until it's back.
+
+The layout is saved in `data/dashboard`, which git ignores. With Docker, keep that folder as a volume so it survives rebuilds; `docker-compose.yml` already does. Home Dash has no login, so anyone who can open the dashboard can read your notes and change the layout for every device. **Settings → Data → Export** saves a copy.
 
 ## Configuration
 
@@ -27,6 +41,7 @@ Layout and settings are stored in your browser. Use **Settings → Data** to exp
 | `SOUNDS_DIR` | Optional folder for the Sounds widget's audio files. Defaults to `data/sounds` in the app folder. |
 | `FLOOD_NTFY_URL` | Optional [ntfy](https://ntfy.sh/) topic URL for Flood watch phone alerts. Anyone who knows it can read them, so treat it like a password. |
 | `FLOOD_DIR` | Optional folder for Flood watch settings and reports. Defaults to `data/flood` in the app folder. |
+| `DASHBOARD_DIR` | Optional folder for the layout every device shares. Defaults to `data/dashboard` in the app folder. |
 
 Service health checks run on the server while anyone has the dashboard open, and each result reaches the browser the moment it's in, without polling. Any HTTP response below 500 counts as online, and self-signed certificates are accepted.
 
@@ -91,6 +106,8 @@ In **Settings → Sounds → Schedule**, choose a time and the days, add the sou
 
 If something is already playing when a schedule starts, the schedule joins in rather than replacing it. Its sounds fade in, a sound that's already playing moves to the schedule's volume, and everything else keeps going. A stop time then stops only the sounds that schedule added. Schedules run in the browser, so keep the dashboard open in a tab, for example as your start page, and keep the device awake.
 
+Every device has the same schedules, but **Play schedules on this device** decides which ones play them. It starts out off on a device that joins the shared layout, unless that device was already playing schedules.
+
 Browsers won't start sound on a page that hasn't been clicked since it loaded. If a schedule hits that, a **Play** button appears at the top of the page. To skip it, allow autoplay for the dashboard's address:
 
 - **Chrome / Edge:** click the site icon in the address bar → *Site settings* → *Sound: Allow*. On a dedicated kiosk you can launch the browser with `--autoplay-policy=no-user-gesture-required`.
@@ -129,7 +146,7 @@ The server checks every 10 minutes, even with no dashboard open. Measured rain c
 
 Settings and reports are saved in `data/flood`, which git ignores. With Docker, keep that folder as a volume so it survives rebuilds; `docker-compose.yml` already does.
 
-Home Dash has no login, so anyone who can open the dashboard can see the road's name and change these settings. The location itself is never sent back to a browser. Don't expose the dashboard to the internet without something in front of it that asks for a password.
+Home Dash has no login, so anyone who can open the dashboard can see the road's name and change these settings. The location itself is never sent back to a browser. Don't expose the dashboard to the internet without something in front of it that asks for a password. If you use a reverse proxy, it must pass on the original host (in nginx, `proxy_set_header Host $host;`), or saving is refused.
 
 ### Phone alerts
 
@@ -173,7 +190,7 @@ Home Dash supports both **regular Docker** and **Docker Compose**.
 
 2. Run the container:
    ```bash
-   docker run -d --name home-dash -p 3000:3000 --env-file .env -v "$(pwd)/sounds:/app/data/sounds" -v "$(pwd)/data/flood:/app/data/flood" home-dash
+   docker run -d --name home-dash -p 3000:3000 --env-file .env -v "$(pwd)/sounds:/app/data/sounds" -v "$(pwd)/data/flood:/app/data/flood" -v "$(pwd)/data/dashboard:/app/data/dashboard" home-dash
    ```
 
 3. Stop and remove the container:
