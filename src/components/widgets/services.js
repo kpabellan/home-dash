@@ -113,7 +113,13 @@ export function ServiceWidget({ w, h, config }) {
   const service = servicesById[config.serviceId];
 
   if (!service) {
-    return <EmptyState icon={SearchX} title="Service not found" hint="It may have been removed from services.json." />;
+    return (
+      <EmptyState
+        icon={SearchX}
+        title="Service not found"
+        hint="If you just added it, reload this page. Otherwise it may have been removed from services.json."
+      />
+    );
   }
 
   return (
@@ -222,16 +228,16 @@ export function StatusWidget({ w, h, config }) {
         Can&apos;t reach any services. Check Home Dash&apos;s network.
       </span>
     ) : down.length ? (
-    <span className="flex items-center gap-1.5">
-      <AlertTriangle size={13} style={{ color: "var(--bad)" }} />
-      {down.length} {down.length === 1 ? "service" : "services"} down
-    </span>
-  ) : (
-    <span className="flex items-center gap-1.5">
-      <CheckCircle2 size={13} style={{ color: "var(--good)" }} />
-      All systems operational
-    </span>
-  );
+      <span className="flex items-center gap-1.5">
+        <AlertTriangle size={13} style={{ color: "var(--bad)" }} />
+        {down.length} {down.length === 1 ? "service" : "services"} down
+      </span>
+    ) : (
+      <span className="flex items-center gap-1.5">
+        <CheckCircle2 size={13} style={{ color: "var(--good)" }} />
+        All systems operational
+      </span>
+    );
 
   if (h === 1) {
     return (

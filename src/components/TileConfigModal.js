@@ -65,11 +65,14 @@ function MetricSourceSelect({ value, onChange }) {
 
 export default function TileConfigModal({ tile, services, onClose, onSave }) {
   const def = tile ? WIDGETS[tile.type] : null;
-  const [draft, setDraft] = useState(() => ({ ...(tile?.config ?? {}) }));
+  // Only what's changed here is saved, so it can't undo a change made on another
+  // device while this is open.
+  const [changes, setChanges] = useState({});
+  const draft = { ...tile?.config, ...changes };
   const zones = useMemo(() => timeZones(), []);
 
   if (!tile || !def) return null;
-  const set = (key, value) => setDraft((d) => ({ ...d, [key]: value }));
+  const set = (key, value) => setChanges((c) => ({ ...c, [key]: value }));
 
   return (
     <Modal
@@ -82,7 +85,7 @@ export default function TileConfigModal({ tile, services, onClose, onSave }) {
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" onClick={() => onSave(tile.id, draft)}>
+          <Button variant="primary" onClick={() => onSave(tile.id, changes)}>
             Save
           </Button>
         </>
@@ -92,7 +95,7 @@ export default function TileConfigModal({ tile, services, onClose, onSave }) {
         className="space-y-5"
         onSubmit={(e) => {
           e.preventDefault();
-          onSave(tile.id, draft);
+          onSave(tile.id, changes);
         }}
       >
         {def.fields.map((f) => (

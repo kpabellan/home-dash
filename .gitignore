@@ -41,8 +41,8 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# Sound library (audio files are large and personal) and Flood watch settings
-# (they include a private location)
+# Sound library (audio files are large and personal), Flood watch settings (they
+# include a private location) and the shared layout (it includes your notes)
 /data/
 
 # Ignore services.json

@@ -1,4 +1,4 @@
-import { uid } from "./format";
+import { uid } from "./format.js";
 
 export const STORAGE_KEY = "homedash:v2";
 export const BG_UPLOAD_KEY = "homedash:v2:bg";
@@ -75,11 +75,12 @@ export const DEFAULT_SETTINGS = {
   clock: { hour12: true, showSeconds: false },
   weather: { location: null, units: "imperial" },
   // tracks: [{ id: file name in the sounds library, volume: 0-100 }]
-  sounds: { tracks: [], schedules: [] },
+  // schedulesHere: whether this device plays the schedules, which all devices share
+  sounds: { tracks: [], schedules: [], schedulesHere: true },
   appearance: {
     theme: "dark",
     accent: "#7c8cff",
-    background: { kind: "preset", preset: "forest", color: "#111827", url: "" },
+    background: { kind: "preset", preset: "forest", color: "#111827", url: "", image: null },
     bgDim: 25,
     bgBlur: 0,
     tileOpacity: 55,
@@ -162,7 +163,8 @@ export function hydrate(raw, services) {
     if (fresh.length) {
       state.boards[0].tiles = [
         ...state.boards[0].tiles,
-        ...fresh.map((s) => tile("service", 3, 1, { serviceId: s.id })),
+        // A fixed id, so two devices adding it at the same time add it once.
+        ...fresh.map((s) => ({ ...tile("service", 3, 1, { serviceId: s.id }), id: `service-${s.id}` })),
       ];
       state.knownServices = [...state.knownServices, ...fresh.map((s) => s.id)];
     }
@@ -170,21 +172,43 @@ export function hydrate(raw, services) {
   return state;
 }
 
-export function loadState(services) {
+// This browser's own copy. It's what shows first, and it holds changes the
+// server hasn't saved yet. One entry holds both the layout and the version it's
+// based on (`sync`), so the two always match.
+let ownText = null; // what this tab last read or wrote there
+
+export function loadLocal() {
   try {
-    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY));
-    return hydrate(raw, services);
+    ownText = localStorage.getItem(STORAGE_KEY);
+    return JSON.parse(ownText);
   } catch {
-    return defaultState(services);
+    return null;
   }
 }
 
-export function saveState(state) {
+// What another tab of this browser has saved there since, or null. After
+// take(), this tab can write there again.
+export function otherTabsCopy() {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    const text = localStorage.getItem(STORAGE_KEY);
+    if (!text || text === ownText) return null;
+    const { sync, ...state } = JSON.parse(text);
+    return { state, sync, text, take: () => (ownText = text) };
+  } catch {
+    return null;
+  }
+}
+
+export function saveLocal({ state, sync }) {
+  try {
+    const text = JSON.stringify({ ...state, sync });
+    localStorage.setItem(STORAGE_KEY, text);
+    ownText = text;
   } catch {}
 }
 
+// Background images used to be kept in the browser. One that's still here moves
+// to the server when this device shares its layout.
 export function loadUpload() {
   try {
     return localStorage.getItem(BG_UPLOAD_KEY);
@@ -193,7 +217,8 @@ export function loadUpload() {
   }
 }
 
-export function saveUpload(dataUrl) {
-  if (dataUrl) localStorage.setItem(BG_UPLOAD_KEY, dataUrl);
-  else localStorage.removeItem(BG_UPLOAD_KEY);
+export function clearUpload() {
+  try {
+    localStorage.removeItem(BG_UPLOAD_KEY);
+  } catch {}
 }

@@ -111,7 +111,7 @@ export const WIDGETS = {
   },
   notes: {
     name: "Notes",
-    description: "A scratchpad saved in this browser.",
+    description: "A scratchpad that's the same on every device.",
     icon: StickyNote,
     category: "Essentials",
     component: NotesWidget,

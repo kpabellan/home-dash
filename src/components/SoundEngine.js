@@ -58,8 +58,9 @@ function occurrence(schedule, day) {
 
 const runnable = (s) => s.enabled && s.days?.length && s.tracks?.length;
 
-export function nextRun(schedules, now = new Date()) {
+export function nextRun({ schedules, schedulesHere }, now = new Date()) {
   let best = null;
+  if (!schedulesHere) return best;
   for (const s of schedules ?? []) {
     if (!runnable(s)) continue;
     for (let i = 0; i < 8; i++) {
@@ -287,7 +288,7 @@ export function useSoundEngine(sounds, update, toast) {
         }
       }
       const fired = readJson(FIRED_KEY);
-      const due = dueSchedule(sounds.schedules, new Date(), fired);
+      const due = sounds.schedulesHere && dueSchedule(sounds.schedules, new Date(), fired);
       if (!due) return;
       // Recorded first so another open tab doesn't start it a second time.
       writeJson(FIRED_KEY, { ...fired, [due.s.id]: due.key });

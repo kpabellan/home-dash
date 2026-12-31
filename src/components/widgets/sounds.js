@@ -142,7 +142,7 @@ export function SoundsWidget({ h }) {
 
   const { tracks } = settings.sounds;
   const library = data?.sounds ?? [];
-  const next = nextRun(settings.sounds.schedules, now);
+  const next = nextRun(settings.sounds, now);
   const names = tracks.map((t) => soundTitle(t.id)).join(" · ");
 
   if (data && !library.length && !tracks.length) {
