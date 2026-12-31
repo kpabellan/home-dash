@@ -8,13 +8,14 @@ A dashboard for self-hosted home services.
 
 - **Tile manager** – press <kbd>E</kbd> (or the pencil icon) to edit: drag tiles to rearrange, pull the corner handle to resize, use the gear to configure a tile, and the trash icon to remove it (with undo).
 - **Boards** – group tiles into multiple boards (tabs). In edit mode, use <kbd>+</kbd> to add one and double-click a tab to rename it. Press <kbd>1</kbd>–<kbd>9</kbd> to switch boards.
-- **Widgets** – clock (with world time zones), weather (hourly + 7-day), search, calendar, notes, sounds, CPU, memory, storage, network, system overview, service health, service lists, service launchers and custom links.
+- **Widgets** – clock (with world time zones), weather (hourly + 7-day), flood watch, search, calendar, notes, sounds, CPU, memory, storage, network, system overview, service health, service lists, service launchers and custom links.
 - **Sounds** – play rain, lofi or any audio from your own server. Layer as many sounds as you like, each with its own volume, set a sleep timer, and schedule them (e.g. weekdays at 7:00 with a gentle fade-in). Works without an internet connection.
+- **Flood watch** – for a road that floods when it rains (US only): whether it's likely to be under water now, when the water could arrive or clear, active weather alerts, and optional phone alerts.
 - **Live metrics** – CPU, memory, disk and network throughput from the host running the dashboard, plus health checks and latency for every service.
 - **Personalisation** – dark / light / auto theme, accent colour, background presets (including an animated aurora), solid colours, image URLs or your own uploaded image, plus dim/blur, tile opacity, glass blur, corner radius and grid density.
 - **Command palette** – press <kbd>Ctrl</kbd>+<kbd>K</kbd> or <kbd>/</kbd> to jump to a service, run an action or search the web.
 
-Layout and settings are stored in your browser. Use **Settings → Data** to export them and import them on another device.
+Layout and settings are stored in your browser. Use **Settings → Data** to export them and import them on another device. Flood watch settings are the exception: they're kept on the server and shared by every device.
 
 ## Configuration
 
@@ -24,6 +25,8 @@ Layout and settings are stored in your browser. Use **Settings → Data** to exp
 | `DISK_PATHS` | Optional comma-separated mounts for the Storage widget, e.g. `Root=/,NAS=/mnt/nas`. Defaults to the drive the app runs from. |
 | `STATUS_INTERVAL` | Optional seconds between health checks of each service. Defaults to `15`. |
 | `SOUNDS_DIR` | Optional folder for the Sounds widget's audio files. Defaults to `data/sounds` in the app folder. |
+| `FLOOD_NTFY_URL` | Optional [ntfy](https://ntfy.sh/) topic URL for Flood watch phone alerts. Anyone who knows it can read them, so treat it like a password. |
+| `FLOOD_DIR` | Optional folder for Flood watch settings and reports. Defaults to `data/flood` in the app folder. |
 
 Service health checks run on the server while anyone has the dashboard open, and each result reaches the browser the moment it's in, without polling. Any HTTP response below 500 counts as online, and self-signed certificates are accepted.
 
@@ -94,6 +97,44 @@ Browsers won't start sound on a page that hasn't been clicked since it loaded. I
 - **Firefox:** click the site icon in the address bar → *Autoplay: Allow Audio and Video*.
 - **Safari:** *Settings for this website* → *Auto-Play: Allow All Auto-Play*.
 
+## Flood watch
+
+> Flood watch is an estimate from rain at the nearest airport and a map of the land. It can't see the road. Never drive through water, whatever the tile says.
+
+Add the **Flood watch** widget, then set it up in **Settings → Flood**. Paste the road's location as `latitude, longitude`; the nearest airport rain gauge is found for you. It works in the US only.
+
+### How it decides
+
+A road at the bottom of a hill can stay under water long after the rain stops, so Flood watch follows the water instead of only adding up recent rain. It measures the low spot around the road from an elevation map, runs the last 14 days of measured rain and the 48-hour forecast through it, and works out when the water is over the road.
+
+| Status | When |
+| --- | --- |
+| Flooding likely | The rain measured so far puts water over the road, or someone reported water that wouldn't have drained yet, even if the gauge is down. |
+| Watch the road | It would be over the road if a bit more rain fell there than at the gauge (the gauge catching 70% of it) and the water was slow to go, either now or with the rain forecast for the next 12 hours. |
+| Flooding unlikely | Neither, and every reading needed to say so is in: a current gauge, a current forecast, and no missing hours that could have flooded the road. |
+| Status unknown | Something needed is missing: the gauge has been silent for 2 hours, an hour that matters or the forecast is missing, or the server stopped updating. Also when the gauge stays dry through heavy forecast rain, because it may have failed. |
+
+A missing hour is treated as a possible cloudburst. After 12 hours it stops counting if the gauge was dry on both sides of it and no rain had been forecast around then.
+
+Two numbers in **Settings → Flood** fit it to your road:
+
+- **Rain that floods it** – how much rain first puts water on the road after a dry spell (0.3 in to start with).
+- **Time to clear** – how long the water stays once a big storm is over (2 days to start with). The last shallow water is the slowest to go, so smaller floods last at least a day or so too.
+
+**Water on road** and **Clear** correct the estimate straight away. They also save the time and the rain, so you can see how well those numbers fit. If the elevation map can't be loaded, or shows no low spot, a typical one is used.
+
+The server checks every 10 minutes, even with no dashboard open. Measured rain comes from the [Iowa Environmental Mesonet](https://mesonet.agron.iastate.edu/request/download.phtml), the forecast and alerts from the [National Weather Service](https://www.weather.gov/documentation/services-web-api), and the elevation map, once per location, from the [US Geological Survey](https://www.usgs.gov/3d-elevation-program). None needs an API key.
+
+### Your data
+
+Settings and reports are saved in `data/flood`, which git ignores. With Docker, keep that folder as a volume so it survives rebuilds; `docker-compose.yml` already does.
+
+Home Dash has no login, so anyone who can open the dashboard can see the road's name and change these settings. The location itself is never sent back to a browser. Don't expose the dashboard to the internet without something in front of it that asks for a password.
+
+### Phone alerts
+
+Set `FLOOD_NTFY_URL` to an [ntfy](https://ntfy.sh/) topic with a hard-to-guess name, then start Home Dash again (with Docker, run `docker compose up -d`; a plain restart keeps the old settings). You get a message when the status changes: right away when it gets worse, after two checks when it gets better, and after an hour when it's unknown. Messages leave out the road's name.
+
 ## Adding Your Own Services
 
 To add a new service to the Home Dash dashboard, you need to update the `services.json` file. This file stores the information for each service displayed on the dashboard, such as the service name, URL, icon, description, and whether the service is private or public.
@@ -132,7 +173,7 @@ Home Dash supports both **regular Docker** and **Docker Compose**.
 
 2. Run the container:
    ```bash
-   docker run -d --name home-dash -p 3000:3000 --env-file .env -v "$(pwd)/sounds:/app/data/sounds" home-dash
+   docker run -d --name home-dash -p 3000:3000 --env-file .env -v "$(pwd)/sounds:/app/data/sounds" -v "$(pwd)/data/flood:/app/data/flood" home-dash
    ```
 
 3. Stop and remove the container:

@@ -22,7 +22,7 @@ Thumbs.db
 # Build outputs
 out
 
-# Sound library (mounted as a volume instead)
+# Sound library and Flood watch settings (mounted as volumes instead)
 data
 sounds
 

@@ -19,9 +19,11 @@ import {
   SlidersHorizontal,
   Sun,
   Upload,
+  Waves,
   X,
 } from "lucide-react";
 import { ACCENTS, BACKGROUNDS, SEARCH_ENGINES } from "@/lib/store";
+import FloodTab from "./FloodSettings";
 import SoundsTab from "./SoundSettings";
 import { Button, Field, IconButton, SectionTitle, Segmented, Select, Slider, Toggle, cx, inputClass } from "./ui";
 
@@ -30,6 +32,7 @@ const TABS = [
   { id: "layout", label: "Layout", icon: LayoutGrid },
   { id: "general", label: "General", icon: SlidersHorizontal },
   { id: "sounds", label: "Sounds", icon: Music },
+  { id: "flood", label: "Flood", icon: Waves },
   { id: "data", label: "Data", icon: Settings2 },
 ];
 
@@ -81,6 +84,7 @@ export default function SettingsPanel({ open, tab, setTab, onClose, ...props }) 
           {tab === "layout" && <LayoutTab {...props} />}
           {tab === "general" && <GeneralTab {...props} />}
           {tab === "sounds" && <SoundsTab {...props} />}
+          {tab === "flood" && <FloodTab {...props} />}
           {tab === "data" && <DataTab {...props} />}
         </div>
       </aside>
