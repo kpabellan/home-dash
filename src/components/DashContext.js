@@ -49,6 +49,15 @@ export function useFlood() {
   return usePoll("/api/flood", { interval: 60000 });
 }
 
+// Every launch tile shares this one request. The location goes only to the
+// dashboard server, which works out the distances.
+export function useLaunches() {
+  const { settings } = useDash();
+  const { location } = settings.weather;
+  const params = new URLSearchParams(location ? { lat: location.lat, lon: location.lon } : {});
+  return usePoll(`/api/launches?${params}`, { interval: 60000 });
+}
+
 export function useNow(interval = 1000) {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {

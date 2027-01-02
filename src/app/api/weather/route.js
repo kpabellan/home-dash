@@ -1,20 +1,21 @@
+import { homeLocation } from "@/lib/homeLocation";
+
 export const dynamic = "force-dynamic";
 
 // Uses Open-Meteo (free, no API key). Location comes from the query string
 // (set in Settings) and falls back to the env vars from the original setup.
 export async function GET(req) {
   const { searchParams } = new URL(req.url);
-  const lat = searchParams.get("lat") || process.env.WEATHER_LATITUDE || process.env.OPENWEATHER_LATITUDE;
-  const lon = searchParams.get("lon") || process.env.WEATHER_LONGITUDE || process.env.OPENWEATHER_LONGITUDE;
+  const home = homeLocation(searchParams);
   const metric = searchParams.get("units") === "metric";
 
-  if (!lat || !lon || isNaN(Number(lat)) || isNaN(Number(lon))) {
+  if (!home) {
     return Response.json({ error: "no-location" }, { status: 400 });
   }
 
   const params = new URLSearchParams({
-    latitude: lat,
-    longitude: lon,
+    latitude: home.lat,
+    longitude: home.lon,
     current:
       "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day,precipitation",
     hourly: "temperature_2m,weather_code,precipitation_probability,is_day",

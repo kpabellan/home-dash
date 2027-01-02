@@ -2,8 +2,9 @@
 
 import { useMemo, useState } from "react";
 import { WIDGETS } from "./widgets/registry";
-import { useDash, useProxmox } from "./DashContext";
+import { useDash, useLaunches, useProxmox } from "./DashContext";
 import { Button, Field, Modal, Select, inputClass } from "./ui";
+import { RANGES, distanceLabel } from "@/lib/launches";
 
 function timeZones() {
   try {
@@ -58,6 +59,42 @@ function MetricSourceSelect({ value, onChange }) {
       <Select value={value || "auto"} onChange={onChange} options={options} />
       {!proxmoxAvailable && (
         <p className="text-xs text-fg-3 mt-2">Connect Proxmox to show your cluster or a node here.</p>
+      )}
+    </>
+  );
+}
+
+// Near home, anywhere, or one site, listed from nearest to farthest.
+function LaunchSiteSelect({ value = "nearest", onChange }) {
+  const { settings } = useDash();
+  const { data } = useLaunches();
+  const metric = settings.weather.units === "metric";
+  const sites = data?.sites ?? [];
+  const nearest = sites.filter((s) => data.nearest.includes(s.id)).map((s) => s.name);
+  const siteOptions = sites.map((s) => ({
+    value: `site:${s.id}`,
+    label: [s.name, distanceLabel(s.km, metric), s.planned ? `${s.planned} planned` : "none planned"]
+      .filter(Boolean)
+      .join(" · "),
+  }));
+  // Keeps the saved site selected while the list can't be loaded.
+  if (value.startsWith("site:") && !siteOptions.some((o) => o.value === value)) {
+    siteOptions.unshift({ value, label: "The site chosen before" });
+  }
+  return (
+    <>
+      <Select
+        value={value}
+        onChange={onChange}
+        options={[
+          { value: "nearest", label: nearest.length ? `Nearest to me (${nearest.join(", ")})` : "Nearest to me" },
+          ...RANGES.map((r) => ({ value: r.value, label: `Within ${metric ? r.metric : r.imperial} of me` })),
+          { value: "any", label: "Anywhere in the world" },
+          ...(siteOptions.length ? [{ label: "One launch site", options: siteOptions }] : []),
+        ]}
+      />
+      {data && !data.located && (
+        <p className="text-xs text-fg-3 mt-2">Set your location in Settings → General to see what&apos;s near you.</p>
       )}
     </>
   );
@@ -119,6 +156,7 @@ export default function TileConfigModal({ tile, services, onClose, onSave }) {
               />
             )}
             {f.type === "metricSource" && <MetricSourceSelect value={draft[f.key]} onChange={(v) => set(f.key, v)} />}
+            {f.type === "launchSite" && <LaunchSiteSelect value={draft[f.key]} onChange={(v) => set(f.key, v)} />}
             {f.type === "pveNode" && (
               <NodeSelect value={draft[f.key]} onChange={(v) => set(f.key, v)} emptyLabel={f.emptyLabel} />
             )}

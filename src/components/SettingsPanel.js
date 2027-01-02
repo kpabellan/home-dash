@@ -401,20 +401,22 @@ function GeneralTab({ settings, update }) {
   return (
     <>
       <section>
-        <SectionTitle>Weather</SectionTitle>
+        <SectionTitle>Location</SectionTitle>
         <div className="space-y-4">
-          <LocationPicker
-            location={settings.weather.location}
-            onChange={(location) => update("weather", { location })}
-          />
+          <Field label="Home" hint="For the weather and nearby rocket launches.">
+            <LocationPicker
+              location={settings.weather.location}
+              onChange={(location) => update("weather", { location })}
+            />
+          </Field>
           <Field label="Units" inline>
             <Segmented
               size="sm"
               value={settings.weather.units}
               onChange={(units) => update("weather", { units })}
               options={[
-                { value: "imperial", label: "°F" },
-                { value: "metric", label: "°C" },
+                { value: "imperial", label: "°F, miles" },
+                { value: "metric", label: "°C, km" },
               ]}
             />
           </Field>
