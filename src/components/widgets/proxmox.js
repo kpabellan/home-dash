@@ -16,7 +16,7 @@ import {
 import { useProxmox } from "../DashContext";
 import { LineChart, Meter } from "../charts";
 import { formatBytes, formatDuration, formatRate, severityColor } from "@/lib/format";
-import { EmptyState, StatusDot, WidgetHeader } from "./common";
+import { EmptyState, StaleBadge, StatusDot, WidgetHeader } from "./common";
 import { cx } from "../ui";
 
 const pct = (used, total) => (used != null && total ? (used / total) * 100 : null);
@@ -49,16 +49,6 @@ function useCluster() {
     };
   }
   return { data, stale: error };
-}
-
-function StaleBadge({ error }) {
-  if (!error) return null;
-  return (
-    <span className="flex items-center gap-1" title={error}>
-      <AlertTriangle size={12} style={{ color: "var(--warn)" }} />
-      Stale
-    </span>
-  );
 }
 
 // A stat whose label carries a line key, so it doubles as the chart legend.

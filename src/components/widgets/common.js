@@ -1,6 +1,6 @@
 "use client";
 
-import { Settings2 } from "lucide-react";
+import { AlertTriangle, Settings2 } from "lucide-react";
 import { useDash } from "../DashContext";
 
 export function WidgetHeader({ icon: Icon, title, right }) {
@@ -37,6 +37,17 @@ export function SetupButton({ tab, children }) {
       <Settings2 size={12} />
       {children}
     </button>
+  );
+}
+
+// Shown next to numbers that are old because the last refresh failed.
+export function StaleBadge({ error }) {
+  if (!error) return null;
+  return (
+    <span className="flex items-center gap-1" title={error}>
+      <AlertTriangle size={12} style={{ color: "var(--warn)" }} />
+      Stale
+    </span>
   );
 }
 

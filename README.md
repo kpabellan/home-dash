@@ -8,9 +8,10 @@ A dashboard for self-hosted home services.
 
 - **Tile manager** – press <kbd>E</kbd> (or the pencil icon) to edit: drag tiles to rearrange, pull the corner handle to resize, use the gear to configure a tile, and the trash icon to remove it (with undo).
 - **Boards** – group tiles into multiple boards (tabs). In edit mode, use <kbd>+</kbd> to add one and double-click a tab to rename it. Press <kbd>1</kbd>–<kbd>9</kbd> to switch boards.
-- **Widgets** – clock (with world time zones), weather (hourly + 7-day), flood watch, search, calendar, notes, sounds, CPU, memory, storage, network, system overview, service health, service lists, service launchers and custom links.
+- **Widgets** – clock (with world time zones), weather (hourly + 7-day), flood watch, rocket launches, search, calendar, notes, sounds, CPU, memory, storage, network, system overview, service health, service lists, service launchers and custom links.
 - **Sounds** – play rain, lofi or any audio from your own server. Layer as many sounds as you like, each with its own volume, set a sleep timer, and schedule them (e.g. weekdays at 7:00 with a gentle fade-in). Works without an internet connection.
 - **Flood watch** – for a road that floods when it rains (US only): whether it's likely to be under water now, when the water could arrive or clear, active weather alerts, and optional phone alerts.
+- **Rocket launches** – a countdown to the next launch from the site nearest you, and the schedule after it. Also works for everything within 250, 500 or 1,000 miles, one launch site or the whole world.
 - **Live metrics** – CPU, memory, disk and network throughput from the host running the dashboard, plus health checks and latency for every service.
 - **Personalisation** – dark / light / auto theme, accent colour, background presets (including an animated aurora), solid colours, image URLs or your own uploaded image, plus dim/blur, tile opacity, glass blur, corner radius and grid density.
 - **Command palette** – press <kbd>Ctrl</kbd>+<kbd>K</kbd> or <kbd>/</kbd> to jump to a service, run an action or search the web.
@@ -35,7 +36,7 @@ The layout is saved in `data/dashboard`, which git ignores. With Docker, keep th
 
 | Variable | Purpose |
 | --- | --- |
-| `OPENWEATHER_LATITUDE` / `OPENWEATHER_LONGITUDE` | Default weather location. You can also pick a city in **Settings → General**. Weather uses [Open-Meteo](https://open-meteo.com/), so no API key is needed. |
+| `OPENWEATHER_LATITUDE` / `OPENWEATHER_LONGITUDE` | Default location for the weather and nearby rocket launches. You can also pick a city in **Settings → General**. Weather uses [Open-Meteo](https://open-meteo.com/), so no API key is needed. |
 | `DISK_PATHS` | Optional comma-separated mounts for the Storage widget, e.g. `Root=/,NAS=/mnt/nas`. Defaults to the drive the app runs from. |
 | `STATUS_INTERVAL` | Optional seconds between health checks of each service. Defaults to `15`. |
 | `SOUNDS_DIR` | Optional folder for the Sounds widget's audio files. Defaults to `data/sounds` in the app folder. |
@@ -151,6 +152,21 @@ Home Dash has no login, so anyone who can open the dashboard can see the road's 
 ### Phone alerts
 
 Set `FLOOD_NTFY_URL` to an [ntfy](https://ntfy.sh/) topic with a hard-to-guess name, then start Home Dash again (with Docker, run `docker compose up -d`; a plain restart keeps the old settings). You get a message when the status changes: right away when it gets worse, after two checks when it gets better, and after an hour when it's unknown. Messages leave out the road's name.
+
+## Rocket launches
+
+Add the **Rocket launches** widget. It uses the same location as the weather, set in **Settings → General**, and picks the nearest site that has a launch planned. From Los Angeles that's Vandenberg. Sites right next to each other, like Cape Canaveral and the Kennedy Space Center, count as one.
+
+To change what a tile shows, press <kbd>E</kbd> and use its gear:
+
+- **Show launches from** – the nearest site, every site within a distance, anywhere in the world, or one site. The sites are listed from nearest to farthest with the number of launches planned.
+- **Launches to list** – everything planned, or only launches with a date.
+
+Times are in your device's time zone, and selecting a launch opens its page on [Space Launch Now](https://spacelaunchnow.app/). Most launches have no exact date until a few weeks before, so they're shown as what's known, such as *January* or *Jan–Jun*, without a countdown. An exact time can still be marked *Not confirmed*.
+
+A rocket appears on its pad ten minutes before liftoff, and its engines light when the time comes. It takes off once the launch service reports the liftoff, so expect that to be a few minutes late. The drawing follows the rocket: Falcon 9, Falcon Heavy, rockets with side boosters and small rockets each have their own, and the rest share a plain one. In the hour before liftoff, **Watch** opens the official webcast, or other coverage if there isn't one. It changes to **Webcast live** once the stream starts. **Settings → Theme → Reduce motion** keeps the picture still.
+
+The schedule comes from [Launch Library 2](https://thespacedevs.com/llapi) by The Space Devs, which needs no API key. It covers the next 100 launches worldwide, usually about a year ahead. Your server asks for it every 15 minutes while a dashboard is open, and up to every 2 minutes at liftoff. Every device shares the answer, and it never asks more than 13 times an hour because the service allows 15. Distances are worked out on your server, so your location isn't sent to the service.
 
 ## Adding Your Own Services
 

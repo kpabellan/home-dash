@@ -332,6 +332,511 @@ body {
   transform: scaleY(0.6);
 }
 
+/* A rocket launch (launchScene.js). Everything is placed from one point: the
+   ground under the rocket (.ls-base). The resting styles of each stage are a
+   correct still picture, and transitions play the changes between stages. So a
+   page that opens in mid-flight shows the flight, not the liftoff. Only transform
+   and opacity ever move. */
+.launch-scene {
+  /* The rocket stands beside the text, clear of the distance in the tile's heading.
+     The ground is the tile's lower edge, this far below the text's column. */
+  --ls-x: min(78cqw, 100cqw - 90px);
+  --ls-ground: 16px;
+  --ls-zoom: 0.64; /* the rocket's size in flight, and how far it rises */
+  --ls-rise: calc(148px - 100cqh);
+  --ls-short: 0px; /* how much shorter than full size the rocket is */
+  --ls-jet: 1; /* the size of its flame */
+  /* One billow of smoke, lit from above: lobes roughened by noise. */
+  --ls-smoke: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200' preserveAspectRatio='none'><radialGradient id='g' cx='.42' cy='.25' r='.8'><stop stop-color='%23fff'/><stop offset='.5' stop-color='%23b4b4b4'/><stop offset='1'/></radialGradient><filter id='f' x='0' y='0' width='1' height='1' color-interpolation-filters='sRGB'><feTurbulence type='fractalNoise' baseFrequency='.032' numOctaves='4' seed='2'/><feDisplacementMap in='SourceGraphic' scale='38' xChannelSelector='R' yChannelSelector='G'/><feGaussianBlur stdDeviation='4'/><feColorMatrix type='luminanceToAlpha'/></filter><g fill='url(%23g)' filter='url(%23f)'><path fill='%23000' d='M0 0h200v200H0z'/><circle cx='46' cy='110' r='26'/><circle cx='156' cy='104' r='28'/><circle cx='70' cy='72' r='26'/><circle cx='132' cy='66' r='30'/><circle cx='100' cy='92' r='34'/><circle cx='52' cy='146' r='26'/><circle cx='150' cy='146' r='26'/><circle cx='84' cy='138' r='30'/><circle cx='118' cy='132' r='34'/></g></svg>");
+  position: absolute;
+  /* Larger than the tile, which cuts it off: the mask hides all that's outside. */
+  inset: -60px -16px -100cqh 0;
+  z-index: -1;
+  pointer-events: none;
+  /* Smoke thins out towards the text. */
+  mask-image: linear-gradient(to right, rgb(0 0 0 / 0.1) calc(var(--ls-x) - 110px), #000 calc(var(--ls-x) - 14px));
+}
+
+/* The ground is the line above the schedule. */
+.launch-scene[data-place="above"] {
+  --ls-ground: 12px;
+  --ls-zoom: 0.76;
+  --ls-rise: -28px; /* in a narrow tile, just below the distance in the heading */
+}
+
+/* Between the text and the schedule, so it thins out on both sides. */
+.launch-scene[data-place="beside"] {
+  --ls-x: calc(100% - 94px);
+  right: -80px;
+  mask-image: linear-gradient(
+    to right,
+    rgb(0 0 0 / 0.1) calc(var(--ls-x) - 60px),
+    #000 calc(var(--ls-x) - 14px) calc(var(--ls-x) + 12px),
+    transparent calc(var(--ls-x) + 52px)
+  );
+}
+
+/* Three rockets side by side are wider, so they stand further from the heading. */
+.launch-scene[data-rocket="falcon-heavy"]:not([data-place="beside"]) {
+  --ls-x: calc(min(78cqw, 100cqw - 90px) - 8px);
+}
+
+/* Less rocket above the ground, so it has further to go to the top. */
+.launch-scene[data-rocket="small"] {
+  --ls-short: 54px;
+  --ls-jet: 0.8;
+}
+
+@container (max-height: 200px) {
+  .launch-scene {
+    --ls-rise: -56px;
+  }
+
+  .ls-base {
+    transform: scale(0.84);
+  }
+}
+
+.launch-scene :is(div, i, svg) {
+  position: absolute;
+}
+
+.ls-base {
+  left: var(--ls-x);
+  bottom: calc(100cqh - var(--ls-ground));
+}
+
+/* ---- the pad ---- */
+/* The ground line: in flight the pad sinks out of sight behind it. */
+.ls-horizon {
+  clip-path: inset(-100cqh -100cqw 0);
+}
+
+.ls-tower,
+.ls-mount {
+  left: -12px;
+  bottom: 0;
+  width: 40px;
+  height: 170px;
+  overflow: visible;
+  fill: none;
+  stroke: var(--text-3);
+  stroke-width: 1.6;
+}
+
+.ls-tower {
+  stroke-width: 0.8;
+  transform-origin: 17px 100%;
+}
+
+:is([data-stage="due"], [data-stage="flying"]) .ls-tower {
+  transform: rotate(1.3deg);
+}
+
+/* ---- smoke ---- */
+.ls-puff {
+  left: calc(var(--s) / -2);
+  top: calc(var(--s) / -2);
+  width: var(--s);
+  height: var(--s);
+  background: var(--text);
+  mask: var(--ls-smoke) center / 100% 100% no-repeat;
+}
+
+.ls-bank {
+  top: -12px;
+  opacity: 0;
+  transform: scale(0.3);
+}
+
+.ls-bank .ls-puff {
+  opacity: calc(var(--a) * 0.75);
+  transform: translate(calc(var(--x) * 0.7), calc(var(--y) * 0.7)) scale(0.8);
+  animation: ls-billow 7s calc(var(--t) * -7s) linear infinite;
+}
+
+/* Two soft wisps: cold vapour off the waiting rocket, thin cloud in flight. */
+.ls-wisp {
+  width: 130px;
+  height: 64px;
+  left: -84px;
+  top: calc(var(--ls-short) - 146px);
+  opacity: 0.16;
+  mask:
+    var(--ls-smoke) center / 100% 100%,
+    radial-gradient(closest-side, #000, transparent);
+  mask-composite: intersect;
+  animation: ls-vapour 10s linear infinite;
+}
+
+.ls-wisp + .ls-wisp {
+  top: -84px;
+  animation-delay: -5s;
+}
+
+[data-stage="flying"] .ls-wisp {
+  width: 260px;
+  height: 90px;
+  left: -130px;
+  top: -130px;
+  animation: ls-cloud 13s 3s linear infinite backwards;
+}
+
+[data-stage="flying"] .ls-wisp + .ls-wisp {
+  left: -70px;
+  animation-delay: 9.5s;
+}
+
+/* ---- the rocket ---- */
+.ls-rocket {
+  left: -8px;
+  bottom: 14px;
+  width: 16px;
+  height: 150px;
+  overflow: visible;
+}
+
+.ls-body {
+  fill: var(--text);
+}
+
+.ls-dark {
+  fill: rgb(var(--tile-rgb) / 0.7);
+}
+
+.ls-legs {
+  fill: rgb(var(--tile-rgb) / 0.5);
+}
+
+.ls-shade {
+  fill: rgb(var(--tile-rgb) / 0.19);
+}
+
+.ls-fins {
+  fill: var(--text-3);
+}
+
+/* ---- the engines ---- */
+.ls-burn {
+  top: -21px;
+  scale: var(--ls-jet);
+  opacity: 0;
+}
+
+.ls-glow {
+  left: -50px;
+  top: -64px;
+  width: 100px;
+  height: 100px;
+  background: radial-gradient(closest-side, var(--text-3), var(--hairline) 55%, transparent);
+  opacity: 0;
+}
+
+.ls-flame,
+.ls-core {
+  transform-origin: 50% 0;
+}
+
+/* A narrow bright stream inside a wide, faint one. Each is widest a little
+   below the engines, then tapers for a long way. */
+.ls-flame {
+  --ls-hot: var(--text), var(--text) 20%, var(--text-2) 45%, transparent;
+  --ls-thin: var(--text-3), transparent;
+  left: -16px;
+  width: 32px;
+  height: 190px;
+  background:
+    radial-gradient(5.5px 100% at 50% 100%, var(--ls-hot)) top / 100% 20px no-repeat,
+    radial-gradient(5.5px 100% at 50% 0, var(--ls-hot)) 0 20px / 100% 110px no-repeat,
+    radial-gradient(50% 100% at 50% 100%, var(--ls-thin)) top / 100% 50px no-repeat,
+    radial-gradient(50% 100% at 50% 0, var(--ls-thin)) 0 50px / 100% 140px no-repeat;
+}
+
+/* Shock diamonds. */
+.ls-core {
+  left: -5px;
+  width: 10px;
+  height: 70px;
+  background:
+    radial-gradient(4px 9px at 50% 12px, var(--text), transparent),
+    radial-gradient(4px 9px at 50% 27px, var(--text), transparent),
+    radial-gradient(3px 8px at 50% 41px, var(--text-2), transparent),
+    radial-gradient(2.5px 7px at 50% 54px, var(--text-3), transparent);
+}
+
+/* The exhaust trail hangs in the air while the view climbs away from it: two
+   columns of smoke that scroll by, seen through a wedge that widens downwards. */
+.ls-trail {
+  left: -100px;
+  top: -20px;
+  width: 200px;
+  height: 100cqh;
+  opacity: 0;
+  mask:
+    conic-gradient(from 166deg at 50% 0, transparent, #000 9deg 19deg, transparent 28deg),
+    linear-gradient(transparent 30px, #000 90px, transparent);
+  mask-composite: intersect;
+}
+
+.ls-trail i {
+  --ls-tile: 116px;
+  left: 50px;
+  top: calc(var(--ls-tile) * -1);
+  width: 100px;
+  height: calc(100cqh + var(--ls-tile));
+  background: var(--text);
+  mask:
+    var(--ls-smoke) 0 0 / 100% var(--ls-tile) repeat-y,
+    var(--ls-smoke) 14px calc(var(--ls-tile) / 2) / 100% var(--ls-tile) repeat-y;
+  opacity: 0.45;
+}
+
+.ls-trail i + i {
+  --ls-tile: 150px;
+  left: 42px;
+  width: 116px;
+}
+
+/* On a light theme the ink is dark, so the fire is white inside dark smoke. */
+[data-theme="light"] .ls-glow {
+  background: radial-gradient(closest-side, rgb(var(--tile-rgb)), rgb(var(--tile-rgb) / 0.5) 45%, transparent);
+}
+
+[data-theme="light"] .ls-flame {
+  --ls-hot: rgb(var(--tile-rgb)), rgb(var(--tile-rgb)) 20%, rgb(var(--tile-rgb) / 0.7) 45%, transparent;
+  --ls-thin: var(--text-2), transparent;
+}
+
+[data-theme="light"] .ls-core {
+  background: none;
+}
+
+/* With several engines, the two streams of a flame are drawn apart. */
+.ls-burn > .ls-haze {
+  --ls-hot: transparent, transparent;
+}
+
+.ls-burn > .ls-stream {
+  --ls-thin: transparent, transparent;
+}
+
+/* ---- due: engines lit, still on the pad ---- */
+[data-stage="due"] .ls-burn {
+  opacity: 1;
+  transform: scale(1.1, 0.1);
+  transition: opacity 0.5s;
+}
+
+[data-stage="due"] .ls-glow {
+  opacity: 1;
+  transform: scale(1.8, 0.36);
+  transition: opacity 0.8s;
+}
+
+[data-stage="due"] .ls-shake {
+  animation: ls-rumble 0.18s linear infinite alternate;
+}
+
+[data-stage="due"] .ls-bank {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity 1.4s ease-out,
+    transform 4s cubic-bezier(0.1, 0.7, 0.2, 1);
+}
+
+[data-stage="due"] .ls-tower {
+  transition: transform 3s ease-in-out;
+}
+
+/* ---- flying: off the pad slowly, then the view follows the rocket up ---- */
+[data-stage="flying"] .ls-world {
+  opacity: 0;
+  transform: translateY(260px) scale(var(--ls-zoom));
+  transition:
+    transform 4.6s cubic-bezier(0.6, 0, 0.8, 0.6) 1.4s,
+    opacity 1s linear 5s;
+}
+
+[data-stage="flying"] .ls-bank {
+  opacity: 1;
+  transform: scale(1.25);
+  transition: transform 5s ease-out;
+}
+
+[data-stage="flying"] .ls-climb {
+  transform: translateY(calc(var(--ls-rise) - var(--ls-short) * var(--ls-zoom)));
+  transition: transform 6s cubic-bezier(0.5, 0, 0.3, 1.15);
+}
+
+[data-stage="flying"] .ls-view {
+  transform: rotate(6deg) scale(var(--ls-zoom));
+  transition: transform 6s cubic-bezier(0.5, 0, 0.2, 1) 1.6s;
+}
+
+.ls-view {
+  transform-origin: 0 -14px;
+}
+
+[data-stage="flying"] .ls-burn {
+  opacity: 1;
+  transition: transform 4.5s cubic-bezier(0.6, 0, 0.7, 1) 1s;
+}
+
+[data-stage="flying"] .ls-glow {
+  opacity: 0.35;
+  transition:
+    opacity 3s 1s,
+    transform 3s 1s;
+}
+
+[data-stage="flying"] .ls-trail {
+  opacity: 1;
+  transition: opacity 2.2s linear 3.8s;
+}
+
+[data-stage="flying"] .ls-trail i {
+  animation: ls-scroll 3.2s linear infinite;
+}
+
+[data-stage="flying"] .ls-trail i + i {
+  animation-duration: 5s;
+}
+
+[data-stage="flying"] .ls-shake {
+  animation: ls-sway 18s 4s ease-in-out infinite;
+}
+
+:is([data-stage="due"], [data-stage="flying"]) .ls-flame {
+  animation: ls-flicker 0.17s ease-in-out infinite alternate;
+}
+
+:is([data-stage="due"], [data-stage="flying"]) .ls-core {
+  animation: ls-flicker 0.11s ease-in-out infinite alternate-reverse;
+}
+
+/* ---- the small icon ---- */
+.rocket-flying {
+  animation: fly-by 2.6s ease-in-out infinite;
+}
+
+/* ---- keyframes ---- */
+@keyframes ls-billow {
+  0% {
+    opacity: 0;
+    transform: scale(0.2);
+    animation-timing-function: cubic-bezier(0.1, 0.6, 0.5, 1);
+  }
+  15% {
+    opacity: var(--a);
+  }
+  60% {
+    opacity: calc(var(--a) * 0.75);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--x), var(--y)) scale(1.1) rotate(24deg);
+  }
+}
+
+@keyframes ls-vapour {
+  0% {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+  35% {
+    opacity: 0.26;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-26px, 26px) scale(1.2);
+  }
+}
+
+@keyframes ls-cloud {
+  0% {
+    opacity: 0;
+    transform: translateY(-120px);
+  }
+  30%,
+  60% {
+    opacity: 0.24;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(260px);
+  }
+}
+
+@keyframes ls-scroll {
+  to {
+    transform: translateY(var(--ls-tile));
+  }
+}
+
+@keyframes ls-flicker {
+  from {
+    opacity: 0.9;
+    transform: scale(0.95, 0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1.03, 1.03);
+  }
+}
+
+@keyframes ls-rumble {
+  from {
+    transform: translate(-0.25px, 0);
+  }
+  to {
+    transform: translate(0.25px, 0.15px);
+  }
+}
+
+@keyframes ls-sway {
+  25% {
+    transform: rotate(0.9deg);
+  }
+  75% {
+    transform: rotate(-0.9deg);
+  }
+}
+
+@keyframes fly-by {
+  0%,
+  30% {
+    opacity: 1;
+    transform: none;
+  }
+  55% {
+    opacity: 0;
+    transform: translate(90%, -90%);
+  }
+  56% {
+    opacity: 0;
+    transform: translate(-90%, 90%);
+  }
+  85%,
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+:root[data-motion="reduce"] :is(.launch-scene *, .rocket-flying) {
+  animation: none !important;
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .launch-scene *,
+  .rocket-flying {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
 .fade-bottom {
   mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
 }

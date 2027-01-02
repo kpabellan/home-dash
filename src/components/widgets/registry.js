@@ -12,6 +12,7 @@ import {
   MemoryStick,
   Music,
   Network,
+  Rocket,
   Search,
   Server,
   ServerCog,
@@ -26,6 +27,7 @@ import { GROUPS, LinkWidget, ServicesWidget, ServiceWidget, StatusWidget } from 
 import { NotesWidget, SearchWidget } from "./tools";
 import { SoundsWidget } from "./sounds";
 import { FloodWidget } from "./flood";
+import { LaunchesWidget } from "./launches";
 import { ProxmoxClusterWidget, ProxmoxGuestsWidget, ProxmoxNodeWidget, ProxmoxStorageWidget } from "./proxmox";
 import { SEARCH_ENGINES } from "@/lib/store";
 
@@ -66,6 +68,28 @@ export const WIDGETS = {
     // Any smaller and the safety note wouldn't fit.
     min: { w: 3, h: 2 },
     max: { w: 12, h: 6 },
+  },
+  launches: {
+    name: "Rocket launches",
+    description: "A countdown to the next launch near you, and the schedule after it.",
+    icon: Rocket,
+    category: "Essentials",
+    component: LaunchesWidget,
+    size: { w: 4, h: 4 },
+    min: { w: 2, h: 1 },
+    max: { w: 12, h: 8 },
+    fields: [
+      { key: "site", label: "Show launches from", type: "launchSite" },
+      {
+        key: "dates",
+        label: "Launches to list",
+        type: "select",
+        options: [
+          { value: "all", label: "Everything planned" },
+          { value: "dated", label: "Only launches with a date" },
+        ],
+      },
+    ],
   },
   search: {
     name: "Search",

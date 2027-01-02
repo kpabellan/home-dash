@@ -18,7 +18,7 @@ function filterGroup(services, group) {
   return !group || group === "all" ? services : services.filter((s) => s.group === group);
 }
 
-function useLinkProps(url) {
+export function useLinkProps(url) {
   const { settings, editMode } = useDash();
   return {
     href: url,

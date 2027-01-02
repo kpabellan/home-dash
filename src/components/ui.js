@@ -124,18 +124,28 @@ export function Field({ label, hint, children, inline }) {
 export const inputClass =
   "w-full h-10 rounded-xl bg-[var(--input)] border border-line px-3 text-sm text-fg placeholder:text-fg-3 outline-none focus:border-accent/70 focus:ring-2 focus:ring-accent/20 transition";
 
+// An option with its own `options` is a labelled group of them.
 export function Select({ value, onChange, options, className }) {
+  const option = (o) => (
+    <option key={o.value} value={o.value} className="bg-[var(--panel-solid)]">
+      {o.label}
+    </option>
+  );
   return (
     <select
       value={value}
       onChange={(e) => onChange(e.target.value)}
       className={cx(inputClass, "appearance-none cursor-pointer", className)}
     >
-      {options.map((o) => (
-        <option key={o.value} value={o.value} className="bg-[var(--panel-solid)]">
-          {o.label}
-        </option>
-      ))}
+      {options.map((o) =>
+        o.options ? (
+          <optgroup key={o.label} label={o.label} className="bg-[var(--panel-solid)]">
+            {o.options.map(option)}
+          </optgroup>
+        ) : (
+          option(o)
+        ),
+      )}
     </select>
   );
 }
